@@ -1,0 +1,18 @@
+# building aid: inline engine.js (+ other scripts) into one self-contained html page
+import sys
+root = '/tmp/claude-0/s/579812328420/scratchpad/coast/paint3/'
+out, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+parts = [open(root + 'engine.js').read()] + [open(f).read() for f in sys.argv[4:]]
+body = '\n'.join(parts)
+html = f'''<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>A village across the water</title>
+<style>html,body{{margin:0;padding:0;background:#1a1a1a}}canvas{{display:block}}</style></head>
+<body><canvas id="picture" width="{w}" height="{h}"></canvas>
+<script>
+"use strict";
+const CANVAS_W = {w}, CANVAS_H = {h};
+{body}
+</script></body></html>
+'''
+open(out, 'w').write(html)
+print('built', out, len(html))

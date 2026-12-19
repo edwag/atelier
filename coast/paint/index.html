@@ -1,0 +1,1776 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>A village across the water</title>
+<style>html,body{margin:0;padding:0;background:#1a1a1a}canvas{display:block}</style></head>
+<body><canvas id="picture" width="2400" height="1600"></canvas>
+<script>
+"use strict";
+const CANVAS_W = 2400, CANVAS_H = 1600;
+
+// ======================================================================
+//  A small oil studio, written from scratch: linen, ground, a loaded
+//  bristle brush (and a knife), wet pickup, drying, raking light.
+// ======================================================================
+const W = CANVAS_W, H = CANVAS_H, N = W * H;
+
+// ---------- seeded randomness -------------------------------------------
+function makeRng(seed) {
+  let a = (0x9E3779B9 ^ seed) >>> 0, b = (0x243F6A88 + seed * 7) >>> 0,
+      c = (0xB7E15162 ^ Math.imul(seed, 13)) >>> 0, d = Math.imul(seed, 0x85EBCA6B) >>> 0;
+  const r = function () {
+    a >>>= 0; b >>>= 0; c >>>= 0; d >>>= 0;
+    let t = (a + b) | 0; a = b ^ (b >>> 9); b = (c + (c << 3)) | 0;
+    c = (c << 21) | (c >>> 11); d = (d + 1) | 0; t = (t + d) | 0; c = (c + t) | 0;
+    return (t >>> 0) / 4294967296;
+  };
+  for (let i = 0; i < 24; i++) r();
+  r.range = (lo, hi) => lo + (hi - lo) * r();
+  r.gauss = () => { let s = 0; for (let i = 0; i < 4; i++) s += r(); return (s - 2) * 1.732; };
+  r.pick = (arr) => arr[Math.floor(r() * arr.length) % arr.length];
+  r.int = (n) => Math.floor(r() * n) % n;
+  return r;
+}
+function hash2(x, y, s) {
+  let h = Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x165667b1) ^ Math.imul(s | 0, 0x9E3779B1);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const fx = x - xi, fy = y - yi;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  const a = hash2(xi, yi, s), b = hash2(xi + 1, yi, s), c = hash2(xi, yi + 1, s), d = hash2(xi + 1, yi + 1, s);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+function fbm(x, y, s, oct) {
+  let sum = 0, amp = 1, tot = 0, f = 1;
+  for (let o = 0; o < oct; o++) { sum += amp * vnoise(x * f, y * f, s + o * 101); tot += amp; amp *= 0.5; f *= 2.03; }
+  return sum / tot;
+}
+function noise1(n, step, rng) { // smooth 1-D noise array, about unit spread, zero mean
+  const k = Math.max(2, Math.ceil(n / step) + 3), raw = new Float32Array(k);
+  for (let i = 0; i < k; i++) raw[i] = rng() * 2 - 1;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const f = i / step, j = Math.floor(f), t = f - j, u = t * t * (3 - 2 * t);
+    out[i] = (raw[j] * (1 - u) + raw[j + 1] * u) * 1.7;
+  }
+  return out;
+}
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+function sstep(a, b, x) { let t = (x - a) / (b - a); t = t < 0 ? 0 : (t > 1 ? 1 : t); return t * t * (3 - 2 * t); }
+
+// ---------- colour ------------------------------------------------------
+function s2l(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function l2s(c) { c = c < 0 ? 0 : c; return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; }
+function lin(rgb) { return [s2l(rgb[0]), s2l(rgb[1]), s2l(rgb[2])]; }
+function hex(h) { const v = parseInt(h.slice(1), 16); return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255]; }
+// Kubelka-Munk single-constant mixing of opaque paints (linear reflectance)
+function kmK(R) { R = R < 0.004 ? 0.004 : (R > 0.996 ? 0.996 : R); return (1 - R) * (1 - R) / (2 * R); }
+function kmR(k) { return 1 + k - Math.sqrt(k * k + 2 * k); }
+function kmMix(a, b, t) { // a, b linear rgb, t share of b
+  return [kmR(kmK(a[0]) * (1 - t) + kmK(b[0]) * t), kmR(kmK(a[1]) * (1 - t) + kmK(b[1]) * t), kmR(kmK(a[2]) * (1 - t) + kmK(b[2]) * t)];
+}
+// a painter's mix: K-M with a little optical (linear) mixing so tints keep chroma
+function pmix(a, b, t) { const k = kmMix(a, b, t); return [lerp(k[0], lerp(a[0], b[0], t), 0.3), lerp(k[1], lerp(a[1], b[1], t), 0.3), lerp(k[2], lerp(a[2], b[2], t), 0.3)]; }
+function scale3(a, f) { return [a[0] * f, a[1] * f, a[2] * f]; }
+
+// ---------- the canvas ----------------------------------------------------
+const CR = new Float32Array(N), CG = new Float32Array(N), CB = new Float32Array(N);  // linear film colour
+const HT = new Float32Array(N);    // paint height
+const HB = new Float32Array(N);    // local mean height (refreshed at drying)
+const WET = new Float32Array(N);   // wetness 0..1
+const GRAIN = new Float32Array(N); // linen weave height 0..1
+const OWN = new Int32Array(N);     // last stroke that claimed a pixel
+const SR = new Float32Array(N), SG = new Float32Array(N), SB = new Float32Array(N), SW = new Float32Array(N); // snapshot
+let SID = 0;
+
+function makeLinen(seed, pitch) {
+  const rng = makeRng(seed);
+  function threads(n) {
+    const e = [], th = [];
+    let p = -rng() * pitch;
+    while (p < n + 3 * pitch) { e.push(p); th.push(clamp(1 + 0.35 * rng.gauss(), 0.5, 1.6)); p += pitch * (0.55 + 0.9 * rng()); }
+    return { e, th };
+  }
+  const TX = threads(W + 8), TY = threads(H + 8);
+  const wanderX = noise1(H, pitch * 6, rng), wanderY = noise1(W, pitch * 6, rng);
+  function locate(T, v) { // binary search
+    let lo = 0, hi = T.e.length - 2;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (T.e[m] <= v) lo = m; else hi = m - 1; }
+    const f = clamp((v - T.e[lo]) / (T.e[lo + 1] - T.e[lo]), 0, 1);
+    return [lo, f, T.th[lo]];
+  }
+  for (let y = 0; y < H; y++) {
+    const wx = wanderX[y] * 0.45 * pitch;
+    for (let x = 0; x < W; x++) {
+      const [ix, fx, tx] = locate(TX, x + 4 + wx);
+      const [iy, fy, ty] = locate(TY, y + 4 + wanderY[x] * 0.45 * pitch);
+      const cx = Math.sin(Math.PI * fx), cy = Math.sin(Math.PI * fy);
+      const over = ((ix + iy) & 1) === 0;
+      const g = over ? Math.pow(cx, 0.6) * (0.55 + 0.45 * cy) * tx : Math.pow(cy, 0.6) * (0.55 + 0.45 * cx) * ty;
+      const slub = Math.max(0, vnoise(x / (pitch * 3), y / (pitch * 9), seed + 5) - 0.78) * 2.2;
+      GRAIN[y * W + x] = clamp(g * 0.75 + slub + 0.2 * (vnoise(x / 1.7, y / 1.7, seed + 2) - 0.5), 0, 1.3);
+    }
+  }
+}
+
+// a toned ground rubbed thin over white priming: uneven, warm
+function ground(col, seed, var_) {
+  const c = lin(col);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    const n = fbm(x / 260, y / 260, seed, 4) - 0.5, rub = vnoise(x / 9, y / 70, seed + 9) - 0.5;
+    const f = (0.9 + 0.16 * GRAIN[i]) * (1 + var_ * (n * 0.9 + rub * 0.3));
+    CR[i] = c[0] * f; CG[i] = c[1] * f; CB[i] = c[2] * f;
+    HT[i] = 0; WET[i] = 0; HB[i] = 0;
+  }
+}
+
+function boxBlur(src, dst, r, tmp) {
+  // separable box blur, run twice (approx gaussian)
+  for (let pass = 0; pass < 2; pass++) {
+    const a = pass === 0 ? src : dst;
+    for (let y = 0; y < H; y++) {
+      let acc = 0; const o = y * W;
+      for (let x = -r; x <= r; x++) acc += a[o + clamp(x, 0, W - 1)];
+      for (let x = 0; x < W; x++) {
+        tmp[o + x] = acc / (2 * r + 1);
+        acc += a[o + Math.min(x + r + 1, W - 1)] - a[o + Math.max(x - r, 0)];
+      }
+    }
+    for (let x = 0; x < W; x++) {
+      let acc = 0;
+      for (let y = -r; y <= r; y++) acc += tmp[clamp(y, 0, H - 1) * W + x];
+      for (let y = 0; y < H; y++) {
+        dst[y * W + x] = acc / (2 * r + 1);
+        acc += tmp[Math.min(y + r + 1, H - 1) * W + x] - tmp[Math.max(y - r, 0) * W + x];
+      }
+    }
+  }
+}
+const TMP = new Float32Array(N);
+function dryCanvas(keep) { // the film sets: no more pickup; refresh the local mean height
+  const k = keep || 0;
+  for (let i = 0; i < N; i++) WET[i] *= k;
+  boxBlur(HT, HB, 4, TMP);
+}
+
+// ---------- path -----------------------------------------------------------
+function catmull(pts, step) {
+  const out = [];
+  const P = pts.length === 1 ? [pts[0], [pts[0][0] + 0.5, pts[0][1]]] : pts;
+  for (let i = 0; i < P.length - 1; i++) {
+    const p0 = P[Math.max(i - 1, 0)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(i + 2, P.length - 1)];
+    const seg = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const k = Math.max(2, Math.ceil(seg / (step * 0.5)));
+    for (let j = 0; j < k; j++) {
+      const t = j / k, t2 = t * t, t3 = t2 * t;
+      const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  out.push(P[P.length - 1]);
+  // resample by arc length
+  const cum = [0];
+  for (let i = 1; i < out.length; i++) cum.push(cum[i - 1] + Math.hypot(out[i][0] - out[i - 1][0], out[i][1] - out[i - 1][1]));
+  const L = Math.max(cum[cum.length - 1], 0.5);
+  const n = Math.max(3, Math.ceil(L / step) + 1);
+  const X = new Float32Array(n), Y = new Float32Array(n);
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    const s = L * i / (n - 1);
+    while (k < cum.length - 2 && cum[k + 1] < s) k++;
+    const d = cum[k + 1] - cum[k], t = d > 1e-9 ? (s - cum[k]) / d : 0;
+    const a = out[k], b = out[Math.min(k + 1, out.length - 1)];
+    X[i] = a[0] + (b[0] - a[0]) * t; Y[i] = a[1] + (b[1] - a[1]) * t;
+  }
+  return { X, Y, L, n, ds: L / (n - 1) };
+}
+
+// ---------- the stroke -------------------------------------------------------
+// scratch pixel list
+let PL_cap = 1 << 20;
+let PL_i = new Int32Array(PL_cap), PL_s = new Float32Array(PL_cap), PL_u = new Float32Array(PL_cap);
+let PL_n = 0;
+function plPush(i, s, u) {
+  if (PL_n >= PL_cap) {
+    PL_cap *= 2;
+    const a = new Int32Array(PL_cap); a.set(PL_i); PL_i = a;
+    const b = new Float32Array(PL_cap); b.set(PL_s); PL_s = b;
+    const c = new Float32Array(PL_cap); c.set(PL_u); PL_u = c;
+  }
+  PL_i[PL_n] = i; PL_s[PL_n] = s; PL_u[PL_n] = u; PL_n++;
+}
+function rasterTri(ax, ay, as, au, bx, by, bs, bu, cx, cy, cs, cu, sid, clip) {
+  let x0 = Math.floor(Math.min(ax, bx, cx)), x1 = Math.ceil(Math.max(ax, bx, cx));
+  let y0 = Math.floor(Math.min(ay, by, cy)), y1 = Math.ceil(Math.max(ay, by, cy));
+  if (x0 < clip[0]) x0 = clip[0]; if (y0 < clip[1]) y0 = clip[1];
+  if (x1 > clip[2]) x1 = clip[2]; if (y1 > clip[3]) y1 = clip[3];
+  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (Math.abs(area) < 1e-7) return;
+  const ia = 1 / area, eps = -1e-3;
+  for (let y = y0; y < y1; y++) {
+    const py = y + 0.5;
+    for (let x = x0; x < x1; x++) {
+      const px = x + 0.5;
+      const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
+      if (w0 < eps) continue;
+      const w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
+      if (w1 < eps) continue;
+      const w2 = 1 - w0 - w1;
+      if (w2 < eps) continue;
+      const idx = y * W + x;
+      if (OWN[idx] === sid) continue;
+      OWN[idx] = sid;
+      plPush(idx, w0 * as + w1 * bs + w2 * cs, w0 * au + w1 * bu + w2 * cu);
+    }
+  }
+}
+
+const BR = makeRng(777); // the hand's own randomness (stroke-level)
+function headShape(shape, u) {
+  const au = Math.abs(u);
+  if (shape === 'flat' || shape === 'knife') return 0.03 * Math.pow(au, 6);
+  if (shape === 'filbert') return 0.3 * au * au;
+  return 0.5 * (1 - Math.sqrt(Math.max(0, 1 - au * au))); // round
+}
+
+/*  stroke(o):
+    path   control points [[x,y],...]
+    w      brush width px
+    col    linear rgb; col2 (opt) second paint loaded in clumps, mix2 share
+    load   paint on the brush (0.1 starved .. 1.4 heavy)
+    press  pressure (0.3 light .. 1.2 hard); pressure profile via o.pr [array]
+    reach  how far a load runs, in brush widths
+    shape  'flat' | 'filbert' | 'round' | 'knife'
+    end    'stop' | 'lift' | 'flick'
+    start  'press' | 'glide'
+    relief height scale; pickup 0..1; smear in widths; dry adds breakup
+    mask   optional (idx)=>0..1 clip
+*/
+function stroke(o) {
+  const sid = ++SID;
+  const rng = BR;
+  const w = o.w;
+  const shape = o.shape || 'filbert';
+  const knife = shape === 'knife';
+  // the hand: a little lateral wander (not for the knife)
+  const path = catmull(o.path, 1.0);
+  const n = path.n, X = path.X, Y = path.Y, L = path.L, ds = path.ds;
+  if (L < 0.8) return;
+  const TX = new Float32Array(n), TY = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(i - 2, 0), b = Math.min(i + 2, n - 1);
+    let tx = X[b] - X[a], ty = Y[b] - Y[a];
+    const m = Math.hypot(tx, ty) || 1; TX[i] = tx / m; TY[i] = ty / m;
+  }
+  const wob = o.wobble === undefined ? 0.06 : o.wobble;
+  if (wob > 0 && !knife) {
+    const wn = noise1(n, Math.max(6, 2.5 * w / ds), rng);
+    for (let i = 0; i < n; i++) { X[i] += -TY[i] * wn[i] * wob * w; Y[i] += TX[i] * wn[i] * wob * w; }
+  }
+  // pressure & width profile along the path
+  const end = o.end || 'stop', start = o.start || 'press';
+  const press = o.press === undefined ? 0.8 : o.press;
+  const PR = new Float32Array(n), HW = new Float32Array(n);
+  const pn = noise1(n, Math.max(4, 1.8 * w / ds), rng);
+  const tl = end === 'flick' ? clamp(o.tail || 0.55, 0.1, 0.9) : (end === 'lift' ? clamp(o.tail || 0.35, 0.05, 0.9) : 0);
+  for (let i = 0; i < n; i++) {
+    const s = i * ds, t = s / L;
+    let p = press;
+    if (o.pr) { const f = t * (o.pr.length - 1), j = Math.min(Math.floor(f), o.pr.length - 2); p *= lerp(o.pr[j], o.pr[j + 1], f - j); }
+    if (start === 'press' && !knife) p *= 0.75 + 0.25 * sstep(0, 0.35 * w, s);
+    let wf = 1 + (knife ? 0.015 : 0.12) * pn[i];
+    if (tl > 0) {
+      const e = sstep(1 - tl, 1, t);
+      if (end === 'flick') { wf *= 1 - 0.93 * Math.pow(e, 0.8); p *= 1 - 0.75 * e; }
+      else { wf *= 1 - 0.55 * e; p *= 1 - 0.6 * e; }
+    }
+    PR[i] = p;
+    const splay = knife ? 1 : 1 + 0.22 * (Math.min(p, 1.3) - 0.7);
+    HW[i] = 0.5 * w * wf * splay * (o.widths ? o.widths(t) : 1);
+  }
+  // per-bristle properties (clumps of bristles across the head)
+  const NB = knife ? 24 : Math.max(5, Math.round(w / 1.7));
+  const HOLD = new Float32Array(NB), GROOVE = new Float32Array(NB), RS = new Float32Array(NB), RE = new Float32Array(NB);
+  const PCK = new Float32Array(NB), BRr = new Float32Array(NB), BRg = new Float32Array(NB), BRb = new Float32Array(NB);
+  const clumpN = noise1(NB, Math.max(1.5, NB / 6), rng), grooveN = noise1(NB, knife ? 6 : 1.6, rng), mixN = noise1(NB, Math.max(1.2, NB / 7), rng);
+  const col = o.col, col2 = o.col2 || o.col, mix2 = o.col2 ? (o.mix2 === undefined ? 0.35 : o.mix2) : 0;
+  const vj = o.vjit === undefined ? 0.035 : o.vjit;
+  for (let b = 0; b < NB; b++) {
+    const ub = NB > 1 ? (b / (NB - 1)) * 2 - 1 : 0, au = Math.abs(ub);
+    const belly = shape === 'round' ? Math.sqrt(Math.max(0.08, 1 - au * au)) : (shape === 'filbert' ? 1 - 0.3 * au * au : 1 - 0.1 * Math.pow(au, 4));
+    HOLD[b] = clamp(belly * (1 + (knife ? 0.05 : 0.2) * clumpN[b]), 0.25, 1.5);
+    GROOVE[b] = clamp(1 + (knife ? 0.08 : 0.3) * grooveN[b] + (knife ? 0.04 * (rng() - 0.5) : 0.38 * (rng() - 0.5)), 0.35, 1.8);
+    RS[b] = rng() * (knife ? 0.05 : 0.22);
+    RE[b] = knife ? rng() * 0.06 : Math.pow(rng(), 1.5) * (end === 'stop' ? 0.25 : 0.7);
+    PCK[b] = clamp(0.45 + 0.5 * grooveN[(b + 3) % NB] + 0.5 * (rng() - 0.5), 0, 1);
+    let m = clamp(mix2 + 1.1 * Math.min(mix2, 1 - mix2) * mixN[b], 0, 1);
+    let c = m > 0 ? pmix(col, col2, m) : col;
+    const v = 1 + 1.3 * vj * (rng() * 2 - 1) + (knife ? 0 : 0.6 * vj * grooveN[b]);
+    BRr[b] = c[0] * v; BRg[b] = c[1] * v; BRb[b] = c[2] * v;
+  }
+  // edges along the stroke
+  const eStep = Math.max(3, 0.7 * w / ds);
+  const EL = noise1(n, eStep, rng), ER = noise1(n, eStep, rng);
+  const EL2 = noise1(n, Math.max(2, 0.22 * w / ds), rng), ER2 = noise1(n, Math.max(2, 0.22 * w / ds), rng);
+  const WARP = noise1(NB + 4, 2.2, rng);
+  const hAng = knife ? rng.gauss() * 0.25 : rng.gauss() * (shape === 'flat' ? 0.4 : 0.25);
+  const eAng = rng.gauss() * (end === 'stop' ? 0.35 : 0.2);
+  const th0 = Math.abs(Math.tan(hAng)), te0 = Math.abs(Math.tan(eAng)), thS = Math.tan(hAng), teS = Math.tan(eAng);
+  const seedC = (rng() * 1e6) | 0;
+  const eAmp = knife ? 0.012 : (o.edgeJag === undefined ? 0.06 : o.edgeJag);
+  // ribbon footprint
+  const clip = o.clip || [0, 0, W, H];
+  PL_n = 0;
+  const ext = 1.22;
+  for (let i = 0; i < n - 1; i++) {
+    const j = i + 1;
+    const nxi = -TY[i], nyi = TX[i], nxj = -TY[j], nyj = TX[j];
+    const hi = HW[i] * ext + 1.2, hj = HW[j] * ext + 1.2;
+    const ui = hi / Math.max(HW[i], 0.3), uj = hj / Math.max(HW[j], 0.3);
+    const Lx0 = X[i] + nxi * hi, Ly0 = Y[i] + nyi * hi, Rx0 = X[i] - nxi * hi, Ry0 = Y[i] - nyi * hi;
+    const Lx1 = X[j] + nxj * hj, Ly1 = Y[j] + nyj * hj, Rx1 = X[j] - nxj * hj, Ry1 = Y[j] - nyj * hj;
+    const si = i * ds, sj = j * ds;
+    rasterTri(Lx0, Ly0, si, ui, Rx0, Ry0, si, -ui, Rx1, Ry1, sj, -uj, sid, clip);
+    rasterTri(Lx0, Ly0, si, ui, Rx1, Ry1, sj, -uj, Lx1, Ly1, sj, uj, sid, clip);
+  }
+  // round the start a touch beyond s=0 is not needed: the head shape trims inward.
+  // snapshot under the footprint
+  for (let k = 0; k < PL_n; k++) { const i = PL_i[k]; SR[i] = CR[i]; SG[i] = CG[i]; SB[i] = CB[i]; SW[i] = WET[i]; }
+
+  const load = o.load === undefined ? 0.9 : o.load;
+  const reachPx = (o.reach === undefined ? 6 : o.reach) * w * (1 + 1.4 * clamp(1 - (o.load === undefined ? 0.9 : o.load), 0, 1));
+  const dry = o.dry || 0;
+  const relief = o.relief === undefined ? 1 : o.relief;
+  const pickup = o.pickup === undefined ? 0.35 : o.pickup;
+  const smear = (o.smear === undefined ? 0.6 : o.smear) * w;
+  const ridge = o.ridge === undefined ? (knife ? 0.9 : 0.45) : o.ridge;
+  const blob = o.blob === undefined ? (start === 'press' ? 0.35 : 0) : o.blob;
+  const lip = o.lip === undefined ? (end === 'stop' ? (knife ? 0.6 : 0.3) : 0.05) : o.lip;
+  const tooth = o.tooth === undefined ? 1 : o.tooth;
+  const opa = o.opacity === undefined ? 1 : o.opacity;
+  const thickness = o.thick === undefined ? 1 : o.thick;
+  const streakL = Math.max(4, (knife ? 3.0 : 1.4) * w);
+  const seedA = (rng() * 1e6) | 0;
+  const mask = o.mask || null;
+  const scrape = o.scrape === undefined ? (knife ? 0.7 : 0.35) : o.scrape;
+  const hs = headShape(shape, 0); // unused baseline
+  const tailShape = end === 'stop' ? (shape === 'filbert' ? 0.18 : (shape === 'round' ? 0.35 : 0.02)) : 0.05;
+
+  for (let k = 0; k < PL_n; k++) {
+    const idx = PL_i[k], s = PL_s[k], u = PL_u[k];
+    let j = Math.round(s / ds); j = j < 0 ? 0 : (j > n - 1 ? n - 1 : j);
+    const hw = HW[j], pr = PR[j];
+    const au = Math.abs(u), uc = u < -1 ? -1 : (u > 1 ? 1 : u);
+    // side edge, wavering
+    const tj = j / (n - 1);
+    const edge = 1 + eAmp * (u > 0 ? EL[j] : ER[j]) + (knife ? 0.004 : 0.022 + 0.05 * (tl > 0 ? sstep(1 - tl, 1, tj) : 0)) * (u > 0 ? EL2[j] : ER2[j]);
+    const soft = (knife ? 0.45 : 0.7) / Math.max(hw, 0.5);
+    let cs = 1 - sstep(edge - soft, edge + soft, au);
+    if (cs <= 0) continue;
+    // bristle
+    let bf = (uc + 1) * 0.5 * (NB - 1);
+    if (!knife) { const wq = bf + 1, wi = Math.floor(wq), wt = wq - wi; bf = clamp(bf + 0.55 * (WARP[wi] * (1 - wt) + WARP[wi + 1] * wt), 0, NB - 1); }
+    let bi = Math.floor(bf); if (bi > NB - 2) bi = NB - 2; if (bi < 0) bi = 0;
+    let fr = bf - bi; fr = fr * fr * (3 - 2 * fr);
+    const b1 = bi + 1;
+    const hold = HOLD[bi] + (HOLD[b1] - HOLD[bi]) * fr;
+    const groove = GROOVE[bi] + (GROOVE[b1] - GROOVE[bi]) * fr;
+    // ragged head and tail
+    const s0 = headShape(shape, uc) * w + (RS[bi] + (RS[b1] - RS[bi]) * fr) * w * 0.5 + (th0 + thS * uc) * hw;
+    const s1 = L - tailShape * uc * uc * w - (RE[bi] + (RE[b1] - RE[bi]) * fr) * w * (end === 'stop' ? 0.35 : 0.9) - (te0 + teS * uc) * hw * (end === 'stop' ? 1 : 0.4);
+    if (s1 <= s0) continue;
+    const ca = sstep(s0 - 0.6, s0 + 0.8, s) * (1 - sstep(s1 - 0.8, s1 + 0.6, s));
+    if (ca <= 0) continue;
+    const sd = s > s0 ? s - s0 : 0;
+    const ld = load * hold * Math.exp(-sd / (reachPx * (0.75 + 0.35 * hold)));
+    const pp = 0.45 + 0.55 * Math.min(pr, 1.3);
+    // where the paint catches: tooth, ridges of older paint, streaks along the pull
+    const h = HT[idx], rel = h - HB[idx];
+    const g = GRAIN[idx];
+    const streak = vnoise(s / streakL, bf * (knife ? 0.35 : 0.55), seedA) - 0.5;
+    const fine = vnoise(s / 3.1, bf * 1.7, seedA + 3) - 0.5;
+    const streak2 = vnoise(s / (streakL * 0.45), bf * 1.3, seedA + 7) - 0.5;
+    const catchv = tooth * 0.22 * g * Math.exp(-h * 3) + (2.6 + 2.5 * (1 - pp)) * clamp(rel, -0.12, 0.22) + 0.55 * streak + 0.32 * streak2 + 0.07 * fine;
+    const thr = 0.95 - 1.55 * ld * pp + dry;
+    let cov = sstep(-0.09, 0.09, catchv - thr + 0.25);
+    cov *= cs * ca;
+    if (mask) cov *= mask(idx);
+    if (cov < 0.004) continue;
+    // paint on the bristle, dirtied by what it picks up behind it
+    let pr_ = BRr[bi] + (BRr[b1] - BRr[bi]) * fr, pg_ = BRg[bi] + (BRg[b1] - BRg[bi]) * fr, pb_ = BRb[bi] + (BRb[b1] - BRb[bi]) * fr;
+    if (!knife) {
+      const vv = 1 + 2.2 * vj * (vnoise(bf * 0.8, s / (0.9 * w + 2), seedC) - 0.5);
+      const m2 = mix2 > 0 ? 0.5 * (vnoise(bf * 0.35, s / (1.6 * w + 2), seedC + 1) - 0.45) : 0;
+      if (m2 > 0) { pr_ += (col2[0] - pr_) * m2; pg_ += (col2[1] - pg_) * m2; pb_ += (col2[2] - pb_) * m2; }
+      pr_ *= vv; pg_ *= vv; pb_ *= vv;
+    } else {
+      const vv = 1 + 1.6 * vj * (vnoise(bf * 0.25, s / (4 * w), seedC) - 0.5);
+      pr_ *= vv; pg_ *= vv; pb_ *= vv;
+    }
+    const pick = PCK[bi] + (PCK[b1] - PCK[bi]) * fr;
+    if (pickup > 0) {
+      const sb = s - smear * (0.35 + 0.65 * pick);
+      let ur, ug, ub, uw;
+      if (sb > 0) {
+        let jb = Math.round(sb / ds); jb = jb < 0 ? 0 : (jb > n - 1 ? n - 1 : jb);
+        const qx = Math.round(X[jb] - TY[jb] * u * HW[jb] - 0.5), qy = Math.round(Y[jb] + TX[jb] * u * HW[jb] - 0.5);
+        if (qx >= 0 && qy >= 0 && qx < W && qy < H) {
+          const q = qy * W + qx;
+          if (OWN[q] === sid) { ur = SR[q]; ug = SG[q]; ub = SB[q]; uw = SW[q]; }
+          else { ur = CR[q]; ug = CG[q]; ub = CB[q]; uw = WET[q]; }
+        } else { ur = SR[idx]; ug = SG[idx]; ub = SB[idx]; uw = SW[idx]; }
+      } else { ur = SR[idx]; ug = SG[idx]; ub = SB[idx]; uw = SW[idx]; }
+      const lf = ld / (load * hold + 1e-6);
+      const pk = pickup * uw * pick * (0.3 + 0.7 * (1 - lf)) * (0.6 + 0.4 * Math.min(pr, 1.2));
+      if (pk > 0.01) {
+        pr_ = kmR(kmK(pr_) * (1 - pk) + kmK(ur) * pk) * 0.7 + (pr_ * (1 - pk) + ur * pk) * 0.3;
+        pg_ = kmR(kmK(pg_) * (1 - pk) + kmK(ug) * pk) * 0.7 + (pg_ * (1 - pk) + ug * pk) * 0.3;
+        pb_ = kmR(kmK(pb_) * (1 - pk) + kmK(ub) * pk) * 0.7 + (pb_ * (1 - pk) + ub * pk) * 0.3;
+      }
+    }
+    // thickness laid here
+    const ldc = ld < 1.3 ? ld : 1.3;
+    let across = 1 - 0.22 * Math.min(pr, 1.2) * (1 - uc * uc) + ridge * Math.exp(-((au - 0.9) * (au - 0.9)) / 0.012) * Math.min(ld, 1);
+    let th = (0.12 + 0.55 * ldc) * groove * across * thickness;
+    th += blob * Math.exp(-sd / (0.32 * w)) * ldc + lip * Math.exp(-((s1 - s) * (s1 - s)) / (0.03 * w * w + 1)) * Math.min(ld, 1);
+    const op = opa * (0.55 + 0.45 * (1 - Math.exp(-7 * th)));
+    const a = cov * op;
+    CR[idx] = CR[idx] * (1 - a) + pr_ * a;
+    CG[idx] = CG[idx] * (1 - a) + pg_ * a;
+    CB[idx] = CB[idx] * (1 - a) + pb_ * a;
+    const flat = scrape * cov * Math.min(pr, 1.2) * SW[idx];
+    HT[idx] = h + (HB[idx] * 0.85 - h) * (flat > 0.9 ? 0.9 : flat) + cov * th * relief * 0.5;
+    if (WET[idx] < cov) WET[idx] = cov;
+  }
+}
+
+// ---------- the finished canvas under a raking light ------------------------------
+function renderToCanvas(ctx, opts) {
+  const o = opts || {};
+  const az = (o.az === undefined ? 135 : o.az) * Math.PI / 180, el = (o.el === undefined ? 32 : o.el) * Math.PI / 180;
+  const lx = Math.cos(el) * Math.cos(az), ly = -Math.cos(el) * Math.sin(az), lz = Math.sin(el);
+  const k = o.relief === undefined ? 1.8 : o.relief, gloss = o.gloss === undefined ? 0.05 : o.gloss;
+  const weave = o.weave === undefined ? 0.35 : o.weave;
+  const img = ctx.createImageData(W, H), D = img.data;
+  const hvx = lx, hvy = ly, hvz = lz + 1, hm = Math.hypot(hvx, hvy, hvz);
+  const Hx = hvx / hm, Hy = hvy / hm, Hz = hvz / hm;
+  const Z = TMP;
+  for (let i = 0; i < N; i++) { const h = HT[i]; Z[i] = k * h + weave * 0.6 * GRAIN[i] * Math.exp(-h / 0.08); }
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const xa = x > 0 ? i - 1 : i, xb = x < W - 1 ? i + 1 : i, ya = y > 0 ? i - W : i, yb = y < H - 1 ? i + W : i;
+      const gx = (Z[xb] - Z[xa]) * 0.5, gy = (Z[yb] - Z[ya]) * 0.5;
+      const inv = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+      const nx = -gx * inv, ny = -gy * inv, nz = inv;
+      const lam = nx * lx + ny * ly + nz * lz;
+      const shade = clamp(0.62 + 0.38 * lam / lz, 0.45, 1.35);
+      let sp = nx * Hx + ny * Hy + nz * Hz;
+      sp = sp > 0 ? Math.pow(sp, 36) : 0;
+      sp = Math.max(0, sp - Math.pow(Hz, 36) - 0.08) * clamp(HT[i] / 0.15, 0, 1);
+      const r = CR[i] * shade + gloss * sp, g = CG[i] * shade + gloss * sp, b = CB[i] * shade + gloss * sp;
+      const j = i * 4;
+      D[j] = Math.round(clamp(l2s(r), 0, 1) * 255);
+      D[j + 1] = Math.round(clamp(l2s(g), 0, 1) * 255);
+      D[j + 2] = Math.round(clamp(l2s(b), 0, 1) * 255);
+      D[j + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// ======================================================================
+//  THE MOTIF: a small world (a cove, a hill, a village, its church, trees),
+//  ray-cast from a rock at the water's edge.  The painter samples it.
+// ======================================================================
+const F = 2800, CX = 1180, CY = 650, CAMH = 6;
+const MR = makeRng(2024);
+function proj(x, y, z) { return [CX + F * x / z, CY - F * (y - CAMH) / z]; }
+const TL_ = (m) => { if (typeof TLOG === 'function') TLOG(m); };
+
+// --- sun: from the right and a little behind the painter, late morning
+const SUN = (() => { const el = 41 * Math.PI / 180, a = 34 * Math.PI / 180; return [Math.cos(el) * Math.cos(a), Math.sin(el), -Math.cos(el) * Math.sin(a)]; })();
+
+// --- the shore (x, z): a cove; land lies to the left of the walk
+const SHORE = [[-260, 80], [-150, 120], [-105, 150], [-80, 178], [-62, 205], [-40, 224], [-12, 234], [14, 236], [30, 229], [40, 218], [46, 208], [51, 210], [55, 226], [61, 270], [74, 380], [104, 600], [150, 950], [210, 1450]];
+function shoreDist(x, z) {
+  let best = 1e9, sgn = 1;
+  for (let i = 0; i < SHORE.length - 1; i++) {
+    const a = SHORE[i], b = SHORE[i + 1];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const L2 = dx * dx + dz * dz;
+    let t = ((x - a[0]) * dx + (z - a[1]) * dz) / L2; t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    const px = a[0] + dx * t, pz = a[1] + dz * t;
+    const d = Math.hypot(x - px, z - pz);
+    if (d < best) { best = d; sgn = (dx * (z - a[1]) - dz * (x - a[0])) > 0 ? 1 : -1; }
+  }
+  return best * sgn;
+}
+// --- terrain heightmap on a 1 m grid
+const GX0 = -280, GX1 = 280, GZ0 = 70, GZ1 = 1450;
+const GW = GX1 - GX0 + 1, GH = GZ1 - GZ0 + 1;
+const HM = new Float32Array(GW * GH), DM = new Float32Array(GW * GH);
+function crestAt(x) {
+  if (x < -90) return 50 + (-90 - x) * 0.05;
+  if (x < -20) return lerp(50, 60, (x + 90) / 70);
+  if (x < 28) return lerp(60, 40, (x + 20) / 48);
+  if (x < 46) return lerp(40, 20, (x - 28) / 18);
+  return Math.max(8, 20 - (x - 46) * 1.2);
+}
+function riseAt(d) { return 1.6 + 0.42 * d + 0.0012 * d * d; }
+function smin(a, b, k) { const h = clamp(0.5 + 0.5 * (b - a) / k, 0, 1); return b + (a - b) * h - k * h * (1 - h); }
+const harbourX = (x) => sstep(-64, -52, x) * (1 - sstep(30, 38, x));
+function terrainRaw(x, z, d) {
+  if (d < 0) return d * 0.22;
+  let t = smin(riseAt(d), crestAt(x), 12);
+  t -= Math.max(0, d - 240) * 0.3;
+  t += 5 * (fbm(x / 60, z / 60, 31, 3) - 0.5) * sstep(0, 30, d);
+  if (d < 8) t = lerp(t, 1.6, harbourX(x) * (1 - sstep(6, 8, d)));      // the quay
+  if (d < 6 && harbourX(x) < 0.5) t = Math.min(t, d * 0.6 + 2.5 * (fbm(x / 6, z / 6, 33, 2) - 0.3));
+  return t;
+}
+for (let gz = 0; gz < GH; gz++) for (let gx = 0; gx < GW; gx++) {
+  const x = GX0 + gx, z = GZ0 + gz;
+  const d = shoreDist(x, z);
+  DM[gz * GW + gx] = d;
+  HM[gz * GW + gx] = terrainRaw(x, z, d);
+}
+function gridAt(A, x, z, out) {
+  const gx = x - GX0, gz = z - GZ0;
+  if (gx < 0 || gz < 0 || gx >= GW - 1 || gz >= GH - 1) return out;
+  const ix = gx | 0, iz = gz | 0, fx = gx - ix, fz = gz - iz, i = iz * GW + ix;
+  return (A[i] * (1 - fx) + A[i + 1] * fx) * (1 - fz) + (A[i + GW] * (1 - fx) + A[i + GW + 1] * fx) * fz;
+}
+const hAt = (x, z) => gridAt(HM, x, z, -5), dAt = (x, z) => gridAt(DM, x, z, -60);
+function contourPoint(x, dTarget) {
+  let lo = 60, hi = 1400;
+  for (let k = 0; k < 40; k++) { const m = 0.5 * (lo + hi); if (shoreDist(x, m) < dTarget) lo = m; else hi = m; }
+  const z = 0.5 * (lo + hi), e = 0.5;
+  const gx = shoreDist(x + e, z) - shoreDist(x - e, z), gz = shoreDist(x, z + e) - shoreDist(x, z - e);
+  const gm = Math.hypot(gx, gz) || 1;
+  return { x, z, nx: -gx / gm, nz: -gz / gm };
+}
+TL_('heightmap');
+
+// --- buildings: oriented boxes, some with tiled roofs ------------------------
+const BOX = [];
+const MAT = {
+  white: [0.86, 0.84, 0.79], white2: [0.83, 0.82, 0.79], cream: [0.84, 0.75, 0.56], ochre: [0.80, 0.56, 0.28],
+  rose: [0.80, 0.56, 0.46], stone: [0.56, 0.46, 0.34], tile: [0.62, 0.27, 0.15], church: [0.88, 0.85, 0.78],
+};
+function addBox(b) { b.id = BOX.length; BOX.push(b); return b; }
+function house(px, pz, nx, nz, wd, dp, y0, ht, o) {
+  o = o || {};
+  const yawJ = o.yaw || 0, c = Math.cos(yawJ), s = Math.sin(yawJ);
+  const fx = nx * c - nz * s, fz = nx * s + nz * c;           // facade normal
+  const b = {
+    cx: px - fx * dp * 0.5, cz: pz - fz * dp * 0.5,
+    ex: [-fz, fx], ez: [-fx, -fz], hx: wd * 0.5, hz: dp * 0.5, y0, y1: y0 + ht,
+    roof: o.roof || 'flat', rh: o.rh || 0, mat: o.mat || 'white', kind: o.kind || 'house', row: o.row === undefined ? -1 : o.row,
+  };
+  if (b.ex[0] < 0) b.ex = [-b.ex[0], -b.ex[1]];
+  return addBox(b);
+}
+const TREES = [];  // ellipsoids {cx, cy, cz, rx, ry, rz, kind}
+const ROWS = [];
+(function buildVillage() {
+  const R = MR;
+  const rowD = [7, 15.5, 24.5, 33.5, 42.5, 51.5, 60.5, 70, 80, 90];
+  const rowX = [[-60, 34], [-70, 38], [-73, 40], [-72, 38], [-70, 34], [-66, 29], [-60, 22], [-52, 14], [-44, 6], [-36, -4]];
+  const dens = [1, 0.97, 0.95, 0.93, 0.9, 0.86, 0.8, 0.7, 0.58, 0.45];
+  const street = (d) => -34 + 0.42 * d;           // a stair street climbing diagonally
+  const street2 = (d) => 12 - 0.2 * d;
+  for (let k = 0; k < rowD.length; k++) {
+    let x = rowX[k][0] + R() * 3;
+    const row = [];
+    while (x < rowX[k][1]) {
+      const wd = (k === 0 ? 7 : 5.5) + R() * 5;
+      const xc = x + wd * 0.5;
+      const sx = street(rowD[k]), sx2 = street2(rowD[k]);
+      if (Math.abs(xc - sx) < wd * 0.5 + 1.2 || (k > 0 && k < 7 && Math.abs(xc - sx2) < wd * 0.5 + 0.8)) { x += 2.6; continue; }
+      if (R() > dens[k]) {
+        if (R() < 0.6) {
+          const p = contourPoint(xc, rowD[k] + 2 + R() * 3);
+          const gy = hAt(p.x, p.z);
+          if (R() < 0.35) TREES.push({ cx: p.x, cy: gy + 5.5, cz: p.z, rx: 1.5, ry: 6.2, rz: 1.5, kind: 'cypress' });
+          else TREES.push({ cx: p.x, cy: gy + 2.2, cz: p.z, rx: 2.6 + R(), ry: 2.0, rz: 2.6, kind: R() < 0.5 ? 'fig' : 'olive' });
+        }
+        x += wd * (0.7 + R() * 0.5);
+        continue;
+      }
+      const d = rowD[k] + (k === 0 ? 0 : (R() - 0.5) * 2.4);
+      const p = contourPoint(xc, d);
+      const gFront = hAt(p.x + p.nx * 3, p.z + p.nz * 3);
+      const gHere = hAt(p.x, p.z);
+      const tall = k === 0 ? 8 + R() * 3.5 : 5.4 + (R() < (k > 6 ? 0.05 : 0.22) ? 2.8 : 0) + R() * 1.8;
+      const dp = (k === 0 ? 8 : 7) + R() * 4;
+      const r = R();
+      const roof = k === 0 ? (r < 0.3 ? 'gable' : 'flat') : (r < 0.2 ? 'gable' : (r < 0.27 ? 'hip' : 'flat'));
+      const mr = R();
+      const mat = k === 0 ? (mr < 0.16 ? 'ochre' : mr < 0.3 ? 'cream' : mr < 0.38 ? 'rose' : 'white')
+        : (mr < 0.05 ? 'ochre' : mr < 0.09 ? 'cream' : (mr < 0.11 && k < 6) ? 'rose' : (mr < 0.6 ? 'white' : 'white2'));
+      const base = Math.min(gFront, gHere) - 0.8;
+      const top = gHere + tall;
+      const b = house(p.x, p.z, p.nx, p.nz, wd, dp, base, top - base, { yaw: (R() - 0.5) * 0.3, roof, rh: 1.5 + R() * 0.8, mat, row: k });
+      row.push(b);
+      if (roof === 'flat' && R() < 0.33) {
+        const cw = 2.3 + R() * 1.3, side = (R() - 0.5) * (wd - cw) * 0.8, back = (R() - 0.1) * b.hz * 0.8;
+        addBox({ cx: b.cx + b.ex[0] * side + b.ez[0] * back, cz: b.cz + b.ex[1] * side + b.ez[1] * back, ex: b.ex, ez: b.ez, hx: cw * 0.5, hz: cw * 0.5,
+                 y0: b.y1 - 0.2, y1: b.y1 + 2.2, roof: 'flat', rh: 0, mat: b.mat, kind: 'cube', row: k });
+      }
+      x += wd + (R() < 0.12 ? 1.2 + R() * 2.5 : 0);
+    }
+    ROWS.push(row);
+  }
+  // the church: nave with its gable toward the sea, a bell tower with a small dome
+  {
+    const xc = -8, d = 50;
+    const p = contourPoint(xc, d);
+    const g = hAt(p.x, p.z);
+    const cxn = p.x - p.nx * 9, czn = p.z - p.nz * 9;
+    for (const b of BOX) if (Math.hypot(b.cx - cxn, b.cz - czn) < 13.5 || Math.hypot(b.cx - (cxn + 8), b.cz - czn) < 7) b.dead = true;
+    const nave = house(p.x, p.z, p.nx, p.nz, 10.5, 19, g - 3, 12, { roof: 'gable_front', rh: 3.0, mat: 'church', kind: 'church' });
+    const tx = p.x + nave.ex[0] * 7.4 - p.nx * 2.5, tz = p.z + nave.ex[1] * 7.4 - p.nz * 2.5;
+    const tw = addBox({ cx: tx, cz: tz, ex: nave.ex, ez: nave.ez, hx: 2.4, hz: 2.4, y0: g - 3, y1: g + 16.5, roof: 'dome', rh: 0, mat: 'church', kind: 'tower' });
+    addBox({ cx: tx, cz: tz, ex: nave.ex, ez: nave.ez, hx: 1.7, hz: 1.7, y0: g + 16.4, y1: g + 17.5, roof: 'flat', rh: 0, mat: 'church', kind: 'drum' });
+    tw.domeY = g + 17.5; tw.domeR = 1.8;
+    for (const t of TREES) if (Math.hypot(t.cx - cxn, t.cz - czn) < 16) t.dead = true;
+  }
+  // a small white chapel out on the headland, alone toward the open sea
+  { const p = contourPoint(47, 22); house(p.x, p.z, p.nx, p.nz, 5, 7, hAt(p.x, p.z) - 1.2, 5.6, { mat: 'white', kind: 'chapel' }); }
+  // the harbour mole
+  { const a = -0.42; addBox({ cx: 14, cz: 221, ex: [Math.cos(a), Math.sin(a)], ez: [-Math.sin(a), Math.cos(a)], hx: 13, hz: 2.2, y0: -2, y1: 1.3, roof: 'flat', rh: 0, mat: 'stone', kind: 'mole' }); }
+  // trees on the hill: cypresses, umbrella pines, olive groves
+  for (let k = 0; k < 9; k++) {
+    const x = -95 + R() * 130, d = 60 + R() * 70;
+    const p = contourPoint(x, d); const g = hAt(p.x, p.z);
+    TREES.push({ cx: p.x, cy: g + 5.8, cz: p.z, rx: 1.5, ry: 6.5 + R() * 1.5, rz: 1.5, kind: 'cypress' });
+  }
+  for (let k = 0; k < 9; k++) {
+    const x = k < 5 ? -120 + R() * 60 : 20 + R() * 32, d = k < 5 ? 40 + R() * 120 : 18 + R() * 40;
+    const p = contourPoint(x, d); const g = hAt(p.x, p.z);
+    TREES.push({ cx: p.x, cy: g + 9 + R() * 2, cz: p.z, rx: 5 + R() * 1.5, ry: 2.0, rz: 4.5, kind: 'pine' });
+  }
+  for (let k = 0; k < 160; k++) {
+    const x = -150 + R() * 230, d = 12 + R() * 150;
+    const p = contourPoint(x, d); if (p.z > 700) continue;
+    const g = hAt(p.x, p.z);
+    TREES.push({ cx: p.x, cy: g + 1.7, cz: p.z, rx: 2.2 + R() * 0.8, ry: 1.7, rz: 2.2, kind: 'olive' });
+  }
+})();
+for (let i = BOX.length - 1; i >= 0; i--) if (BOX[i].dead) BOX.splice(i, 1);
+// one house turns its face to the sun: the wall that burns
+let DAZZLE = null;
+(function () {
+  let best = null, bs = -1;
+  for (const b of BOX) {
+    if (b.kind !== 'house' || b.row < 2 || b.row > 3) continue;
+    const X = proj(b.cx, b.y1, b.cz)[0];
+    if (X < 640 || X > 900) continue;
+    const sc = b.hx;
+    if (sc > bs) { bs = sc; best = b; }
+  }
+  if (!best) return;
+  // facade normal currently -ez; rotate the box so its facade faces halfway between the painter and the sun
+  const fx0 = -best.ez[0], fz0 = -best.ez[1];
+  const fcx = best.cx + fx0 * best.hz, fcz = best.cz + fz0 * best.hz;   // facade centre
+  const tx = SUN[0] * 0.75 - 0.25 * fcx / Math.hypot(fcx, fcz), tz = SUN[2] * 0.75 - 0.25 * fcz / Math.hypot(fcx, fcz);
+  const tm = Math.hypot(tx, tz), nx = tx / tm, nz = tz / tm;
+  best.ez = [-nx, -nz]; best.ex = [-nz, nx]; if (best.ex[0] < 0) best.ex = [-best.ex[0], -best.ex[1]];
+  best.cx = fcx - nx * best.hz; best.cz = fcz - nz * best.hz;
+  best.mat = 'white'; best.roof = 'flat'; best.dazzle = true;
+  DAZZLE = best;
+  for (const c of BOX) if (c.kind === 'cube' && Math.hypot(c.cx - best.cx, c.cz - best.cz) < best.hx + 2) c.dead = true;
+})();
+for (let i = BOX.length - 1; i >= 0; i--) if (BOX[i].dead) BOX.splice(i, 1);
+BOX.forEach((b, i) => b.id = i);
+for (let i = TREES.length - 1; i >= 0; i--) {
+  const t = TREES[i];
+  if (t.dead) { TREES.splice(i, 1); continue; }
+  for (const b of BOX) {
+    const rx = t.cx - b.cx, rz = t.cz - b.cz;
+    const lx = rx * b.ex[0] + rz * b.ex[1], lz = rx * b.ez[0] + rz * b.ez[1];
+    if (Math.abs(lx) < b.hx + t.rx * 0.6 && Math.abs(lz) < b.hz + t.rz * 0.6 && t.cy - t.ry < b.y1) { TREES.splice(i, 1); break; }
+  }
+}
+TREES.forEach((t, i) => t.id = i);
+TL_('village ' + BOX.length + ' boxes, ' + TREES.length + ' trees');
+
+// ---------- ray casting -----------------------------------------------------------
+let _t0, _t1, _f0;
+function _slab(o, d, lo, hi, fa, fb) {
+  if (Math.abs(d) < 1e-12) return (o >= lo && o <= hi);
+  let ta = (lo - o) / d, tb = (hi - o) / d, fa_ = fa;
+  if (ta > tb) { const t = ta; ta = tb; tb = t; fa_ = fb; }
+  if (ta > _t0) { _t0 = ta; _f0 = fa_; }
+  if (tb < _t1) _t1 = tb;
+  return _t0 <= _t1;
+}
+function roofY(b, lx, lz) {
+  if (b.roof === 'gable') return b.y1 + b.rh * (1 - Math.abs(lz) / b.hz);
+  if (b.roof === 'gable_front') return b.y1 + b.rh * (1 - Math.abs(lx) / b.hx);
+  return b.y1 + b.rh * Math.min(1 - Math.abs(lz) / b.hz, 1 - Math.abs(lx) / b.hx);
+}
+const HIT = { t: 0, face: 0 };
+function hitBox(b, ox, oy, oz, dx, dy, dz, tmax) {
+  const rx = ox - b.cx, rz = oz - b.cz;
+  const lox = rx * b.ex[0] + rz * b.ex[1], loz = rx * b.ez[0] + rz * b.ez[1];
+  const ldx = dx * b.ex[0] + dz * b.ex[1], ldz = dx * b.ez[0] + dz * b.ez[1];
+  const pitched = !(b.roof === 'flat' || b.roof === 'dome');
+  const top = b.y1 + (pitched ? b.rh : 0);
+  _t0 = 1e-4; _t1 = tmax; _f0 = -1;
+  if (!_slab(lox, ldx, -b.hx, b.hx, 3, 1)) return null;
+  if (!_slab(oy, dy, b.y0, top, -2, 4)) return null;
+  if (!_slab(loz, ldz, -b.hz, b.hz, 0, 2)) return null;
+  if (!pitched) { HIT.t = _t0; HIT.face = _f0; return HIT; }
+  const t0 = _t0, t1 = _t1, f0 = _f0;
+  if (oy + dy * t0 <= b.y1 + 1e-6) { HIT.t = t0; HIT.face = f0; return HIT; }
+  const n = 20, dt = (t1 - t0) / n;
+  for (let k = 0; k <= n; k++) {
+    const tt = t0 + k * dt;
+    if (oy + dy * tt <= roofY(b, lox + ldx * tt, loz + ldz * tt)) {
+      let a = Math.max(t0, tt - dt), c = tt;
+      for (let r = 0; r < 8; r++) { const m = 0.5 * (a + c); if (oy + dy * m <= roofY(b, lox + ldx * m, loz + ldz * m)) c = m; else a = m; }
+      const xx = lox + ldx * c, zz = loz + ldz * c;
+      let face;
+      if (k === 0 && ((b.roof === 'gable' && (f0 === 1 || f0 === 3)) || (b.roof === 'gable_front' && (f0 === 0 || f0 === 2)))) face = f0;
+      else if (b.roof === 'gable') face = zz < 0 ? 5 : 6;
+      else if (b.roof === 'gable_front') face = xx < 0 ? 5 : 6;
+      else face = (1 - Math.abs(zz) / b.hz) < (1 - Math.abs(xx) / b.hx) ? (zz < 0 ? 5 : 6) : (xx < 0 ? 8 : 9);
+      HIT.t = c; HIT.face = face; return HIT;
+    }
+  }
+  return null;
+}
+function boxNormal(b, face) {
+  const ex = b.ex, ez = b.ez;
+  const nrm = (v) => { const m = Math.hypot(v[0], v[1], v[2]); return [v[0] / m, v[1] / m, v[2] / m]; };
+  switch (face) {
+    case 0: return [-ez[0], 0, -ez[1]];
+    case 2: return [ez[0], 0, ez[1]];
+    case 1: return [ex[0], 0, ex[1]];
+    case 3: return [-ex[0], 0, -ex[1]];
+    case 4: return [0, 1, 0];
+    case 5: case 6: {
+      const s = face === 5 ? -1 : 1;
+      if (b.roof === 'gable_front') { const k = b.rh / b.hx; return nrm([s * ex[0] * k, 1, s * ex[1] * k]); }
+      const k = b.rh / b.hz; return nrm([s * ez[0] * k, 1, s * ez[1] * k]);
+    }
+    case 8: case 9: { const s = face === 8 ? -1 : 1; const k = b.rh / b.hx; return nrm([s * ex[0] * k, 1, s * ex[1] * k]); }
+  }
+  return [0, -1, 0];
+}
+function hitDome(b, ox, oy, oz, dx, dy, dz) {
+  const lx = ox - b.cx, ly = oy - b.domeY, lz = oz - b.cz, r = b.domeR;
+  const B = lx * dx + ly * dy + lz * dz, C = lx * lx + ly * ly + lz * lz - r * r, D = B * B - C;
+  if (D < 0) return -1;
+  const t = -B - Math.sqrt(D);
+  if (t < 0 || oy + dy * t < b.domeY) return -1;
+  return t;
+}
+function hitTree(t, ox, oy, oz, dx, dy, dz) {
+  const lx = (ox - t.cx) / t.rx, ly = (oy - t.cy) / t.ry, lz = (oz - t.cz) / t.rz;
+  const ddx = dx / t.rx, ddy = dy / t.ry, ddz = dz / t.rz;
+  const A = ddx * ddx + ddy * ddy + ddz * ddz, B = lx * ddx + ly * ddy + lz * ddz, C = lx * lx + ly * ly + lz * lz - 1;
+  const D = B * B - A * C;
+  if (D < 0) return -1;
+  const tt = (-B - Math.sqrt(D)) / A;
+  return tt > 0.01 ? tt : -1;
+}
+// screen tiles
+const TILE = 32, TW = Math.ceil(W / TILE), TH = Math.ceil(H / TILE);
+const TLB = Array.from({ length: TW * TH }, () => []), TLT = Array.from({ length: TW * TH }, () => []);
+function tileAdd(list, obj, pts) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const q of pts) { const p = proj(q[0], q[1], q[2]); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  obj.sb = [x0, y0, x1, y1];
+  for (let ty = Math.max(0, Math.floor(y0 / TILE)); ty <= Math.min(TH - 1, Math.floor(y1 / TILE)); ty++)
+    for (let tx = Math.max(0, Math.floor(x0 / TILE)); tx <= Math.min(TW - 1, Math.floor(x1 / TILE)); tx++) list[ty * TW + tx].push(obj);
+}
+for (const b of BOX) {
+  const top = b.y1 + (b.rh || 0) + (b.roof === 'dome' ? 4 : 0), pts = [];
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (const yy of [b.y0, top])
+    pts.push([b.cx + b.ex[0] * sx * b.hx + b.ez[0] * sz * b.hz, yy, b.cz + b.ex[1] * sx * b.hx + b.ez[1] * sz * b.hz]);
+  tileAdd(TLB, b, pts);
+}
+for (const t of TREES) {
+  const pts = [];
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) pts.push([t.cx + sx * t.rx, t.cy + sy * t.ry, t.cz + sz * t.rz]);
+  tileAdd(TLT, t, pts);
+}
+// world xz grid for shadow rays
+const SHG = 8, SHX0 = -280, SHZ0 = 70, SHW = Math.ceil(560 / SHG) + 2, SHH = Math.ceil(1380 / SHG) + 2;
+const SHL = Array.from({ length: SHW * SHH }, () => []);
+function shAdd(o, cx, cz, r) {
+  for (let gz = Math.floor((cz - r - SHZ0) / SHG); gz <= Math.floor((cz + r - SHZ0) / SHG); gz++)
+    for (let gx = Math.floor((cx - r - SHX0) / SHG); gx <= Math.floor((cx + r - SHX0) / SHG); gx++)
+      if (gx >= 0 && gz >= 0 && gx < SHW && gz < SHH) SHL[gz * SHW + gx].push(o);
+}
+for (const b of BOX) shAdd(b, b.cx, b.cz, Math.hypot(b.hx, b.hz) + 1);
+for (const t of TREES) shAdd(t, t.cx, t.cz, Math.max(t.rx, t.rz) + 1);
+const SEENB = new Int32Array(BOX.length + 8), SEENT = new Int32Array(TREES.length + 8); let STAMP = 0;
+const isTree = (o) => o.rx !== undefined;
+function sunBlocked(px, py, pz, selfB, selfT) {
+  const hl = Math.hypot(SUN[0], SUN[2]);
+  const stamp = ++STAMP;
+  for (let s = 0; s < 40; s += SHG * 0.5) {
+    const x = px + SUN[0] / hl * s, z = pz + SUN[2] / hl * s;
+    const gx = Math.floor((x - SHX0) / SHG), gz = Math.floor((z - SHZ0) / SHG);
+    if (gx < 0 || gz < 0 || gx >= SHW || gz >= SHH) continue;
+    const L = SHL[gz * SHW + gx];
+    for (let k = 0; k < L.length; k++) {
+      const o = L[k];
+      if (isTree(o)) {
+        if (SEENT[o.id] === stamp || o === selfT) continue; SEENT[o.id] = stamp;
+        if (hitTree(o, px, py, pz, SUN[0], SUN[1], SUN[2]) > 0) return true;
+      } else {
+        if (SEENB[o.id] === stamp || o === selfB) continue; SEENB[o.id] = stamp;
+        const h = hitBox(o, px, py, pz, SUN[0], SUN[1], SUN[2], 80);
+        if (h && h.t > 0.02) return true;
+        if (o.roof === 'dome' && hitDome(o, px, py, pz, SUN[0], SUN[1], SUN[2]) > 0) return true;
+      }
+    }
+  }
+  for (let s = 3; s < 90; s += 3) {
+    const x = px + SUN[0] * s, y = py + SUN[1] * s, z = pz + SUN[2] * s;
+    if (y < hAt(x, z) - 0.4) return true;
+  }
+  return false;
+}
+
+// ---------- motif buffers ---------------------------------------------------------------
+const MC = new Float32Array(N * 3);   // motif colour, sRGB 0..1
+const MID = new Int32Array(N);       // 0 sky, 1 sea, 2 terrain, 3 far hills, 4 far cape, 5000+tree, 10000+box*16+face
+const MZ = new Float32Array(N);      // depth
+const MLIT = new Float32Array(N);    // direct sun 0..1
+const MNX = new Float32Array(N), MNY = new Float32Array(N);
+const TZ = new Float32Array(N), TXw = new Float32Array(N);
+(function terrainColumns() {
+  for (let X = 0; X < W; X++) {
+    const dxr = (X + 0.5 - CX) / F;
+    let ytop = H, z = 72;
+    while (z < 1450 && ytop > 0) {
+      const x = dxr * z;
+      const h = hAt(x, z);
+      const hh = h > 0 ? h : 0;
+      const Y = CY - F * (hh - CAMH) / z;
+      if (Y < ytop) {
+        const ya = Math.max(0, Math.ceil(Y - 0.5));
+        if (h > 0) for (let y = ya; y < ytop; y++) { const i = y * W + X; TZ[i] = z; TXw[i] = x; }
+        ytop = Math.min(ytop, ya);
+      }
+      z += Math.max(0.2, z * 0.0014);
+    }
+  }
+})();
+TL_('columns');
+function skyCol(X, Y) {
+  const e = (CY - Y) / F;
+  const t = clamp(e / 0.26, 0, 1);
+  const hor = [0.87, 0.87, 0.82], mid = [0.68, 0.81, 0.91], top = [0.45, 0.67, 0.89];
+  const c = t < 0.33 ? [lerp(hor[0], mid[0], t / 0.33), lerp(hor[1], mid[1], t / 0.33), lerp(hor[2], mid[2], t / 0.33)]
+    : [lerp(mid[0], top[0], (t - 0.33) / 0.67), lerp(mid[1], top[1], (t - 0.33) / 0.67), lerp(mid[2], top[2], (t - 0.33) / 0.67)];
+  const warm = 0.05 * sstep(1100, 2400, X) * (1 - t);
+  return [c[0] + warm, c[1] + warm * 0.6, c[2] - warm * 0.5];
+}
+function farRidgeY(X) {
+  const base = 330 - 55 * Math.exp(-Math.pow((X - 250) / 500, 2)) - 18 * Math.exp(-Math.pow((X - 1100) / 260, 2));
+  return lerp(base, CY + 30, sstep(900, 1700, X)) + 12 * (fbm(X / 160, 0.5, 77, 3) - 0.5);
+}
+function farCapeY(X) { return CY - 1 - 26 * sstep(1950, 2330, X) * (0.8 + 0.2 * fbm(X / 80, 1.5, 78, 2)); }
+const toneK = 1 / 2.35;
+function tone(r, g, b, out, i) {
+  out[i] = clamp(l2s(Math.pow(Math.max(r, 0) * toneK, 0.8)), 0, 1);
+  out[i + 1] = clamp(l2s(Math.pow(Math.max(g, 0) * toneK, 0.8)), 0, 1);
+  out[i + 2] = clamp(l2s(Math.pow(Math.max(b, 0) * toneK, 0.8)), 0, 1);
+}
+const AMB = [0.42, 0.58, 1.0];
+(function shadeMotif() {
+  for (let Y = 0; Y < H; Y++) {
+    for (let X = 0; X < W; X++) {
+      const i = Y * W + X;
+      const dxr = (X + 0.5 - CX) / F, dyr = -(Y + 0.5 - CY) / F, m = Math.hypot(dxr, dyr, 1);
+      const dx = dxr / m, dy = dyr / m, dz = 1 / m;
+      const ti = Math.floor(Y / TILE) * TW + Math.floor(X / TILE);
+      let best = 1e9, bb = null, bf = -1, bt = null;
+      const lb = TLB[ti];
+      for (let k = 0; k < lb.length; k++) {
+        const b = lb[k];
+        if (X < b.sb[0] - 1 || X > b.sb[2] + 1 || Y < b.sb[1] - 1 || Y > b.sb[3] + 1) continue;
+        const h = hitBox(b, 0, CAMH, 0, dx, dy, dz, best);
+        if (h && h.t < best) { best = h.t; bb = b; bf = h.face; }
+        if (b.roof === 'dome') { const t = hitDome(b, 0, CAMH, 0, dx, dy, dz); if (t > 0 && t < best) { best = t; bb = b; bf = 7; } }
+      }
+      const lt = TLT[ti];
+      for (let k = 0; k < lt.length; k++) {
+        const t = lt[k];
+        if (X < t.sb[0] - 1 || X > t.sb[2] + 1 || Y < t.sb[1] - 1 || Y > t.sb[3] + 1) continue;
+        const tt = hitTree(t, 0, CAMH, 0, dx, dy, dz);
+        if (tt > 0 && tt < best) { best = tt; bt = t; bb = null; }
+      }
+      const tz = TZ[i];
+      const tTer = tz > 0 ? tz / dz : 1e9;
+      let id, zdep, lit = 0;
+      const o3 = i * 3;
+      if ((bb || bt) && best < tTer) {
+        const px = dx * best, py = CAMH + dy * best, pz = dz * best;
+        let nrm, alb;
+        if (bt) {
+          nrm = [(px - bt.cx) / (bt.rx * bt.rx), (py - bt.cy) / (bt.ry * bt.ry), (pz - bt.cz) / (bt.rz * bt.rz)];
+          const q = Math.hypot(nrm[0], nrm[1], nrm[2]); nrm = [nrm[0] / q, nrm[1] / q, nrm[2] / q];
+          alb = bt.kind === 'cypress' ? [0.05, 0.09, 0.05] : bt.kind === 'pine' ? [0.08, 0.13, 0.06] : bt.kind === 'fig' ? [0.14, 0.24, 0.07] : [0.20, 0.24, 0.14];
+          id = 5000 + bt.id;
+        } else {
+          if (bf === 7) { nrm = [px - bb.cx, py - bb.domeY, pz - bb.cz]; const q = Math.hypot(nrm[0], nrm[1], nrm[2]); nrm = [nrm[0] / q, nrm[1] / q, nrm[2] / q]; }
+          else nrm = boxNormal(bb, bf);
+          alb = MAT[bb.mat] || MAT.white;
+          if (bf >= 5) alb = bb.kind === 'tower' ? [0.70, 0.40, 0.22] : MAT.tile;
+          if (bb.kind === 'mole') alb = bf === 4 ? [0.86, 0.78, 0.62] : [0.74, 0.66, 0.54];
+          id = 10000 + bb.id * 16 + (bf < 0 ? 4 : bf);
+        }
+        const ndl = nrm[0] * SUN[0] + nrm[1] * SUN[1] + nrm[2] * SUN[2];
+        const vis = ndl > 0 ? (sunBlocked(px + nrm[0] * 0.06, py + nrm[1] * 0.06, pz + nrm[2] * 0.06, bb, bt) ? 0 : 1) : 0;
+        const hy = bb ? clamp((py - bb.y0) / 10, 0, 1) : 0.5;
+        const sky = 0.5 + 0.5 * nrm[1], bounce = (0.5 - 0.5 * nrm[1]) * (1.0 - 0.5 * hy);
+        const sunE = 3.0 * Math.max(0, ndl) * vis;
+        tone(alb[0] * (sunE + 0.6 * sky * AMB[0] + 0.6 * bounce), alb[1] * (sunE * 0.93 + 0.6 * sky * AMB[1] + 0.6 * bounce * 0.8),
+             alb[2] * (sunE * 0.76 + 0.6 * sky * AMB[2] + 0.6 * bounce * 0.55), MC, o3);
+        zdep = pz; lit = vis * Math.max(0, ndl);
+        MNX[i] = nrm[0]; MNY[i] = nrm[1];
+      } else if (tz > 0) {
+        const x = TXw[i], z = tz, h = hAt(x, z), d = dAt(x, z), e = 0.7;
+        const gx = (hAt(x + e, z) - hAt(x - e, z)) / (2 * e), gz = (hAt(x, z + e) - hAt(x, z - e)) / (2 * e);
+        const nm = Math.hypot(gx, 1, gz), nrm = [-gx / nm, 1 / nm, -gz / nm];
+        const ndl = nrm[0] * SUN[0] + nrm[1] * SUN[1] + nrm[2] * SUN[2];
+        const vis = ndl > 0 ? (sunBlocked(x, h + 0.2, z, null, null) ? 0 : 1) : 0;
+        const n1 = fbm(x / 26, z / 26, 41, 3), n2 = fbm(x / 8, z / 8, 43, 2);
+        const inVil = (x > -78 && x < 42 && d > 5 && d < 96) ? 1 : 0;
+        let alb;
+        if (d < 8 && harbourX(x) > 0.5) alb = [0.66, 0.58, 0.46];
+        else if (d < 5) alb = [0.44, 0.39, 0.32];
+        else {
+          const tdry = clamp((n1 - 0.40) * 3 + 0.3 * sstep(30, 0, d), 0, 1);
+          const green = [0.10, 0.16, 0.06], dry = [0.50, 0.40, 0.20];
+          alb = [lerp(green[0], dry[0], tdry), lerp(green[1], dry[1], tdry), lerp(green[2], dry[2], tdry)];
+          if (inVil) alb = [lerp(alb[0], 0.56, 0.55), lerp(alb[1], 0.47, 0.55), lerp(alb[2], 0.34, 0.55)];
+          if (n2 > 0.68 && !inVil) alb = [alb[0] * 0.7, alb[1] * 0.8, alb[2] * 0.7];
+        }
+        const sky = 0.5 + 0.5 * nrm[1], sunE = 3.0 * Math.max(0, ndl) * vis;
+        let r = alb[0] * (sunE + 0.62 * sky * AMB[0] + 0.12), g = alb[1] * (sunE * 0.94 + 0.62 * sky * AMB[1] + 0.1), b = alb[2] * (sunE * 0.8 + 0.62 * sky * AMB[2] + 0.07);
+        const hz = clamp((z - 320) / 1100, 0, 0.55), hc = [0.62 * 1.6, 0.70 * 1.6, 0.86 * 1.6];
+        r = lerp(r, hc[0], hz); g = lerp(g, hc[1], hz); b = lerp(b, hc[2], hz);
+        tone(r, g, b, MC, o3);
+        id = 2; zdep = z; lit = vis * Math.max(0, ndl);
+        MNX[i] = nrm[0]; MNY[i] = nrm[1];
+      } else if (Y < CY) {
+        let c;
+        if (Y > farRidgeY(X) && X < 2000) {
+          const sh = sstep(0.45, 0.62, fbm(X / 110 + 3, Y / 70, 93, 3));
+          const c1 = [0.66, 0.72, 0.85], c2 = [0.76, 0.77, 0.83];
+          c = [lerp(c1[0], c2[0], sh), lerp(c1[1], c2[1], sh), lerp(c1[2], c2[2], sh)];
+          id = 3; zdep = 2500;
+        } else if (Y > farCapeY(X)) { c = [0.67, 0.69, 0.80]; id = 4; zdep = 6000; }
+        else { c = skyCol(X, Y); id = 0; zdep = 1e5; }
+        MC[o3] = c[0]; MC[o3 + 1] = c[1]; MC[o3 + 2] = c[2];
+      } else {
+        id = 1; zdep = F * CAMH / Math.max(Y + 0.5 - CY, 0.01);
+      }
+      MID[i] = id; MZ[i] = zdep; MLIT[i] = lit;
+    }
+  }
+})();
+TL_('shade');
+// the sea: colour by distance, shallows, reflections of the town
+const SHORE_Y = new Float32Array(W).fill(-1);
+for (let X = 0; X < W; X++) for (let Y = H - 1; Y >= 0; Y--) { if (MID[Y * W + X] !== 1) { SHORE_Y[X] = Y; break; } }
+(function seaMotif() {
+  for (let Y = CY; Y < H; Y++) for (let X = 0; X < W; X++) {
+    const i = Y * W + X;
+    if (MID[i] !== 1) continue;
+    const z = MZ[i], x = (X + 0.5 - CX) * z / F, d = dAt(x, z);
+    const far = clamp((z - 60) / 700, 0, 1);
+    const deep = [0.11, 0.33, 0.63], mid = [0.17, 0.45, 0.74], farc = [0.21, 0.41, 0.72], hor = [0.18, 0.32, 0.62];
+    let c = far < 0.5 ? [lerp(deep[0], mid[0], far * 2), lerp(deep[1], mid[1], far * 2), lerp(deep[2], mid[2], far * 2)]
+      : [lerp(mid[0], farc[0], far * 2 - 1), lerp(mid[1], farc[1], far * 2 - 1), lerp(mid[2], farc[2], far * 2 - 1)];
+    if (z > 2000) { const t = sstep(2000, 9000, z); c = [lerp(c[0], hor[0], t), lerp(c[1], hor[1], t), lerp(c[2], hor[2], t)]; }
+    const fres = 0.08 + 0.38 * sstep(60, 900, z);
+    const sk = skyCol(X, CY - (Y - CY));
+    c = [lerp(c[0], sk[0], fres), lerp(c[1], sk[1], fres), lerp(c[2], sk[2], fres)];
+    const sh = d > -60 ? Math.exp(d / 10) : 0;
+    const tq = [0.22, 0.66, 0.64];
+    c = [lerp(c[0], tq[0], 0.7 * sh), lerp(c[1], tq[1], 0.7 * sh), lerp(c[2], tq[2], 0.7 * sh)];
+    const sy = SHORE_Y[X];
+    if (sy > 0 && Y > sy && sy > CY - 400) {
+      const dy = Y - sy;
+      const ry = Math.round(sy - dy * 1.0 + 2.5 * Math.sin(Y * 0.8 + X * 0.03));
+      const rx = clamp(Math.round(X + 3 * Math.sin(Y * 0.31 + X * 0.002)), 0, W - 1);
+      if (ry > 0) {
+        const j = ry * W + rx;
+        if (MID[j] !== 0 && MID[j] !== 3) {
+          const fade = Math.exp(-dy / 80) * 0.6;
+          c = [lerp(c[0], MC[j * 3] * 0.8, fade), lerp(c[1], MC[j * 3 + 1] * 0.84, fade), lerp(c[2], MC[j * 3 + 2] * 0.9, fade)];
+        }
+      }
+    }
+    MC[i * 3] = c[0]; MC[i * 3 + 1] = c[1]; MC[i * 3 + 2] = c[2];
+  }
+})();
+TL_('sea');
+function showMotif(ctx) {
+  const img = ctx.createImageData(W, H), D = img.data;
+  for (let i = 0; i < N; i++) { D[i * 4] = MC[i * 3] * 255; D[i * 4 + 1] = MC[i * 3 + 1] * 255; D[i * 4 + 2] = MC[i * 3 + 2] * 255; D[i * 4 + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+}
+
+// ======================================================================
+//  THE PAINTER: reads the motif and lays oil paint, pass by pass.
+// ======================================================================
+const PR = makeRng(4321);
+const LOG = (m) => { if (typeof TLOG === 'function') TLOG(m); };
+const CAT = new Uint8Array(N);
+for (let i = 0; i < N; i++) { const id = MID[i]; CAT[i] = (id === 0 || id === 3 || id === 4) ? 0 : (id === 1 ? 1 : 2); }
+// the motif seen through half-closed eyes
+const BLR = new Float32Array(N), BLG = new Float32Array(N), BLB = new Float32Array(N);
+(function () {
+  const a = new Float32Array(N);
+  for (let c = 0; c < 3; c++) {
+    for (let i = 0; i < N; i++) a[i] = MC[i * 3 + c];
+    boxBlur(a, c === 0 ? BLR : (c === 1 ? BLG : BLB), 9, TMP);
+  }
+})();
+const IDX = (x, y) => clamp(Math.round(y), 0, H - 1) * W + clamp(Math.round(x), 0, W - 1);
+function mcAt(i) { return [MC[i * 3], MC[i * 3 + 1], MC[i * 3 + 2]]; }
+function blurAt(i) { return [BLR[i], BLG[i], BLB[i]]; }
+const lum = (c) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+
+// motif colour (sRGB) -> paint (linear): bolder chroma, warm lights, coloured shade
+function pc(c, o) {
+  o = o || {};
+  const l = lum(c);
+  const sat = o.sat === undefined ? 1.3 : o.sat;
+  let r = l + (c[0] - l) * sat, g = l + (c[1] - l) * sat, b = l + (c[2] - l) * sat;
+  const t = clamp((l - 0.62) / 0.35, -1, 1);
+  if (t > 0) { r += 0.03 * t; g += 0.012 * t; b -= 0.035 * t; }
+  else { r += 0.02 * t; g += 0.0 * t; b -= 0.05 * t; r -= 0.01 * t; }
+  const v = o.val || 1;
+  return lin([clamp(r * v, 0, 1), clamp(g * v, 0, 1), clamp(b * v, 0, 1)]);
+}
+function jitter(c, a) { // linear colour, small hue/value wobble
+  const v = 1 + (PR() - 0.5) * 2 * a, h = (PR() - 0.5) * a;
+  return [c[0] * v * (1 + h), c[1] * v, c[2] * v * (1 - h)];
+}
+// masks: stroke only where the motif is this face / this kind of thing (soft by a half pixel)
+function maskId(fid, ox, oy) {
+  const off = oy * W + ox;
+  return (idx) => {
+    const j = idx + off; if (j < 0 || j >= N - W - 1) return 0;
+    return ((MID[j] === fid) + (MID[j + 1] === fid) + (MID[j + W] === fid) + (MID[j + W + 1] === fid)) * 0.25;
+  };
+}
+function maskCat(cat, ox, oy) {
+  const off = oy * W + ox;
+  return (idx) => {
+    const j = idx + off; if (j < 0 || j >= N - W - 1) return 0;
+    return ((CAT[j] === cat) + (CAT[j + 1] === cat) + (CAT[j + W] === cat) + (CAT[j + W + 1] === cat)) * 0.25;
+  };
+}
+const ji = () => (PR() < 0.5 ? (PR() < 0.5 ? -1 : 1) : 0);
+function line(x, y, a, len, bend) {
+  const ca = Math.cos(a), sa = Math.sin(a), b = bend || 0;
+  return [[x - ca * len * 0.5, y - sa * len * 0.5], [x - sa * b, y + ca * b], [x + ca * len * 0.5, y + sa * len * 0.5]];
+}
+function sampleAlong(path, test) {
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let k = 0; k < path.length; k++) {
+    const p = path[k];
+    const q = k < path.length - 1 ? [(p[0] + path[k + 1][0]) / 2, (p[1] + path[k + 1][1]) / 2] : null;
+    for (const s of q ? [p, q] : [p]) {
+      const i = IDX(s[0], s[1]);
+      if (!test || test(i)) { r += MC[i * 3]; g += MC[i * 3 + 1]; b += MC[i * 3 + 2]; n++; }
+    }
+  }
+  return n ? [r / n, g / n, b / n] : null;
+}
+const ENDS = ['stop', 'lift', 'flick'];
+function pickEnd(pf) { const r = PR(); return r < (pf || 0.25) ? 'flick' : (r < 0.62 ? 'lift' : 'stop'); }
+function pickShape() { const r = PR(); return r < 0.45 ? 'flat' : (r < 0.9 ? 'filbert' : 'round'); }
+function pres() { const k = PR(); return k < 0.33 ? [0.7, 1.05, 1.0, 0.85] : (k < 0.66 ? [1.0, 0.95, 0.9, 0.7] : [0.8, 1.0, 1.1, 0.9]); }
+
+// ---------- faces of the motif -----------------------------------------------------------
+const FACES = new Map();
+for (let i = 0; i < N; i++) {
+  const id = MID[i];
+  if (id < 5000) continue;
+  let f = FACES.get(id);
+  if (!f) { f = { id, px: [], x0: 1e9, y0: 1e9, x1: -1, y1: -1, z: 0, lit: 0 }; FACES.set(id, f); }
+  const x = i % W, y = (i / W) | 0;
+  f.px.push(i); if (x < f.x0) f.x0 = x; if (x > f.x1) f.x1 = x; if (y < f.y0) f.y0 = y; if (y > f.y1) f.y1 = y;
+  f.z += MZ[i]; f.lit += MLIT[i];
+}
+for (const f of FACES.values()) { f.z /= f.px.length; f.lit /= f.px.length; }
+LOG('faces ' + FACES.size);
+
+// ---------- passes --------------------------------------------------------------------------
+function layIn() {
+  // dead colour: big lean strokes after the motif seen through half-closed eyes; every pixel covered
+  for (const pass of [0, 1]) {
+    const sp = pass === 0 ? 50 : 20;
+    for (let y = -sp; y < H + sp; y += sp) for (let x = -sp; x < W + sp; x += sp) {
+      const sx = x + PR() * sp, sy = y + PR() * sp;
+      const i = IDX(sx, sy), cat = CAT[i];
+      if (pass === 1 && cat !== 2) continue;
+      if (cat === 3) continue;
+      const a = cat === 0 ? -0.3 + PR() * 0.5 : (cat === 1 ? PR.gauss() * 0.03 : PR.gauss() * 0.3);
+      const w = pass === 1 ? 26 : (cat === 0 ? 84 : (cat === 1 ? 70 : 40)), len = w * (1.6 + PR());
+      const c = pc(blurAt(i), { sat: 1.1, val: 0.97 });
+      stroke({ path: line(sx, sy, a, len, PR.gauss() * 6), w: w * (0.8 + 0.4 * PR()), col: c, load: 1.2, press: 0.9, reach: 14, end: 'lift', shape: 'flat',
+               relief: 0.1, thick: 0.6, pickup: 0.2, dry: -0.4, mask: maskCat(cat, ji(), ji()), wobble: 0.04 });
+    }
+  }
+}
+
+function paintSky() {
+  const sp = 40;
+  for (let y = -10; y < CY + 20; y += sp) for (let x = -20; x < W + 20; x += sp * 1.4) {
+    const sx = x + PR() * sp * 1.4, sy = y + PR() * sp;
+    const i = IDX(sx, sy);
+    if (MID[i] !== 0) continue;
+    const hzn = clamp((sy - 100) / (CY - 100), 0, 1);
+    const a = lerp(PR() < 0.6 ? -0.28 : 0.18, -0.03, hzn) + PR.gauss() * 0.07;
+    const w = 50 + PR() * 44, len = w * (2.8 + PR() * 2.6);
+    const path = line(sx, sy, a, len, PR.gauss() * w * 0.08);
+    const c0 = sampleAlong(path, (k) => MID[k] === 0) || mcAt(i);
+    const c = jitter(pc(c0, { sat: 1.12 }), 0.015);
+    const c2 = jitter(pc(c0, { sat: 1.2, val: PR() < 0.5 ? 1.03 : 0.97 }), 0.015);
+    stroke({ path, w, col: c, col2: c2, mix2: 0.35, load: 0.9 + 0.3 * PR(), press: 0.85, reach: 6 + 5 * PR(), end: pickEnd(0.15), shape: PR() < 0.6 ? 'flat' : 'filbert',
+             relief: 0.28, pickup: 0.6, mask: maskId(0, ji(), ji()), pr: pres() });
+  }
+  // a thin warm haze lying over the open sea
+  for (let k = 0; k < 14; k++) {
+    const x = 1700 + PR() * 750, y = 470 + PR() * 150;
+    if (MID[IDX(x, y)] !== 0) continue;
+    stroke({ path: line(x, y, PR.gauss() * 0.03, 160 + PR() * 220, -PR() * 5), w: 10 + PR() * 14, col: lin([0.93, 0.91, 0.86]), col2: lin([0.84, 0.88, 0.92]), mix2: 0.4,
+             load: 0.6, press: 0.6, reach: 4, end: 'lift', tail: 0.5, shape: 'flat', relief: 0.35, pickup: 0.6, opacity: 0.7, mask: maskId(0, 0, 0) });
+  }
+}
+
+function paintFar() {
+  for (const fid of [3, 4]) {
+    const sp = 10;
+    for (let y = 150; y < CY + 4; y += sp) for (let x = 0; x < W; x += sp * 2.5) {
+      const sx = x + PR() * sp * 2.5, sy = y + PR() * sp;
+      const i = IDX(sx, sy);
+      if (MID[i] !== fid) continue;
+      const w = 10 + PR() * 12;
+      const path = line(sx, sy, PR.gauss() * 0.06, w * (3 + 3 * PR()), PR.gauss() * 2);
+      const c = jitter(pc(sampleAlong(path, (k) => MID[k] === fid) || mcAt(i), { sat: 1.15 }), 0.03);
+      stroke({ path, w, col: c, load: 0.8, press: 0.8, reach: 6, end: 'lift', shape: 'flat', relief: 0.3, pickup: 0.5, mask: maskId(fid, ji(), 0) });
+    }
+  }
+}
+
+function paintTerrain() {
+  // the hill: short strokes along the contours, dabs for scrub, bigger toward the left (nearer)
+  const pts = [];
+  for (let i = 0; i < N; i += 1) if (MID[i] === 2) pts.push(i);
+  const n = Math.round(pts.length / 95);
+  for (let k = 0; k < n; k++) {
+    const i = pts[(PR() * pts.length) | 0];
+    const x = i % W, y = (i / W) | 0;
+    const z = MZ[i], sc = clamp(260 / z, 0.6, 1.8);
+    const w = (7 + PR() * 9) * sc;
+    // contour direction from the blurred value field
+    const i1 = IDX(x + 6, y), i0 = IDX(x - 6, y), j1 = IDX(x, y + 6), j0 = IDX(x, y - 6);
+    const gx = BLR[i1] + BLG[i1] - BLR[i0] - BLG[i0], gy = BLR[j1] + BLG[j1] - BLR[j0] - BLG[j0];
+    let a = Math.hypot(gx, gy) > 0.04 ? Math.atan2(gy, gx) + Math.PI / 2 : 0;
+    if (Math.cos(a) < 0) a += Math.PI;
+    a = clamp(((a + Math.PI) % (2 * Math.PI)) - Math.PI, -0.6, 0.6) * 0.6 + PR.gauss() * 0.2;
+    const len = w * (1.4 + PR() * 2.2);
+    const path = line(x, y, a, len, PR.gauss() * w * 0.3);
+    const c0 = sampleAlong(path, (q) => MID[q] === 2) || mcAt(i);
+    const l = lum(c0);
+    const c = jitter(pc(c0, { sat: 1.35 }), 0.05);
+    stroke({ path, w, col: c, col2: jitter(c, 0.08), mix2: 0.3, load: 0.7 + 0.4 * l, press: 0.85, reach: 4, end: pickEnd(0.3), shape: pickShape(),
+             relief: 0.3 + 0.7 * l, pickup: 0.45, mask: maskId(2, ji(), ji()), pr: pres() });
+  }
+}
+
+// screen direction of a box face's horizontal edge
+function faceAxis(b, face) {
+  const p0 = proj(b.cx, b.y1, b.cz);
+  let ax = face === 0 || face === 2 ? b.ex : b.ez;
+  const p1 = proj(b.cx + ax[0] * 2, b.y1, b.cz + ax[1] * 2);
+  let a = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+  if (Math.cos(a) < 0) a += Math.PI;
+  return a;
+}
+function faceSpan(fid, x, y0, y1) { // first and last row of a face in one column
+  let a = -1, b = -1;
+  for (let y = y0; y <= y1; y++) if (MID[y * W + x] === fid) { if (a < 0) a = y; b = y; }
+  return [a, b];
+}
+function faceRow(fid, y, x0, x1) {
+  let a = -1, b = -1;
+  for (let x = x0; x <= x1; x++) if (MID[y * W + x] === fid) { if (a < 0) a = x; b = x; }
+  return [a, b];
+}
+function shadeWhite(c, tv) {
+  // whitewash in shade: blue-violet, cooler and deeper up high, warmer at the foot where the street throws light back
+  const cool = lin([0.42, 0.47, 0.80]), violet = lin([0.55, 0.50, 0.78]), warm = lin([0.78, 0.62, 0.62]);
+  let k = pmix(c, PR() < 0.5 ? cool : violet, 0.42 + 0.12 * PR());
+  if (tv > 0.55) k = pmix(k, warm, (tv - 0.55) * 0.7);
+  return k;
+}
+function paintFace(f) {
+  const fid = f.id, bi = Math.floor((fid - 10000) / 16), face = (fid - 10000) % 16, b = BOX[bi];
+  const area = f.px.length;
+  if (area < 4) return;
+  const fw = f.x1 - f.x0 + 1, fh = f.y1 - f.y0 + 1;
+  const roof = face >= 5 || face === 7, top = face === 4;
+  const whitewash = (b.mat === 'white' || b.mat === 'white2' || b.mat === 'church' || b.mat === 'stone') && !roof;
+  const shade = f.lit < 0.12;
+  const vertical = !roof && !top && (fh > fw * 0.6 ? PR() < 0.85 : PR() < 0.45);
+  const hAx = faceAxis(b, (roof || top) ? 0 : face);
+  const lay = (x, y, a, len, w, c, extra) => {
+    const l = lum(c.src);
+    stroke(Object.assign({ path: line(x, y, a, len, PR.gauss() * w * 0.12), w, col: c.col, col2: c.col2, mix2: 0.3, load: 0.85 + 0.45 * l, press: 0.9, reach: 7,
+             end: PR() < 0.55 ? 'stop' : 'lift', tail: 0.25, shape: w < 6 ? 'round' : (PR() < 0.65 ? 'flat' : 'filbert'),
+             relief: shade ? 0.35 : (0.35 + 0.75 * l * l), pickup: 0.45, mask: maskId(fid, ji(), ji()), wobble: 0.025, pr: pres() }, extra || {}));
+  };
+  const colour = (path, y) => {
+    const src = sampleAlong(path, (q) => MID[q] === fid) || mcAt(f.px[0]);
+    let col = jitter(pc(src, { sat: 1.3 }), 0.03);
+    let litS = 0, nS = 0;
+    for (const p of path) { const q = IDX(p[0], p[1]); if (MID[q] === fid) { litS += MLIT[q]; nS++; } }
+    litS = nS ? litS / nS : f.lit;
+    if (whitewash && b.kind !== 'mole') {
+      if (litS < 0.1) col = shadeWhite(col, clamp((y - f.y0) / Math.max(fh, 1), 0, 1));
+      else {
+        const t = clamp((litS - 0.3) / 0.42, 0, 1);
+        const C1 = lin([0.90, 0.82, 0.68]), C2 = lin([0.97, 0.93, 0.84]);
+        col = jitter(pmix(C1, C2, t), 0.025);
+        if (b.dazzle && face === 0) col = jitter(lin([1.0, 0.985, 0.95]), 0.01);
+      }
+    }
+    return { src: col.map(l2s), col, col2: jitter(col, 0.06) };
+  };
+  if (vertical) {
+    const wt = clamp(Math.min(fw * 0.5, fh * 0.6), 2.5, 22);
+    const nc = Math.max(1, Math.round(fw / wt));
+    const w = fw / nc * 1.45;
+    for (let j = 0; j < nc; j++) {
+      const x = Math.round(f.x0 + (j + 0.5) * fw / nc + PR.gauss() * w * 0.08);
+      const [ya, yb] = faceSpan(fid, clamp(x, f.x0, f.x1), f.y0, f.y1);
+      if (ya < 0) continue;
+      const span = yb - ya + 1;
+      const pieces = Math.max(1, Math.round(span / (w * 4.5)));
+      for (let q = 0; q < pieces; q++) {
+        const y0 = ya + span * q / pieces - w * 0.3, y1 = ya + span * (q + 1) / pieces + w * 0.3;
+        const path = line(x, (y0 + y1) / 2, Math.PI / 2 + PR.gauss() * 0.03, y1 - y0, 0);
+        lay(x, (y0 + y1) / 2, Math.PI / 2 + PR.gauss() * 0.03, y1 - y0 + w * 0.2, w * (0.8 + 0.5 * PR()), colour(path, (y0 + y1) / 2));
+      }
+    }
+  } else {
+    const wt = clamp(Math.min(fh * 0.5, fw * 0.6), 2.5, 20);
+    const nr = Math.max(1, Math.round(fh / wt));
+    const w = fh / nr * 1.4;
+    for (let j = 0; j < nr; j++) {
+      const y = Math.round(f.y0 + (j + 0.5) * fh / nr + PR.gauss() * w * 0.08);
+      const [xa, xb] = faceRow(fid, clamp(y, f.y0, f.y1), f.x0, f.x1);
+      if (xa < 0) continue;
+      const span = xb - xa + 1;
+      const pieces = Math.max(1, Math.round(span / (w * 5)));
+      for (let q = 0; q < pieces; q++) {
+        const x0 = xa + span * q / pieces - w * 0.3, x1 = xa + span * (q + 1) / pieces + w * 0.3;
+        const a = hAx + PR.gauss() * 0.03;
+        const cx = (x0 + x1) / 2, cy = y + Math.tan(a) * 0;
+        const path = line(cx, cy, a, x1 - x0, 0);
+        lay(cx, cy, a, (x1 - x0) / Math.max(Math.cos(a), 0.3) + w * 0.2, w * (0.9 + 0.2 * PR()), colour(path, cy));
+      }
+    }
+  }
+  // a few loose touches across the plane: the hand does not tile
+  const extra = Math.min(6, Math.round(area / 2500));
+  for (let k = 0; k < extra; k++) {
+    const i = f.px[(PR() * area) | 0], x = i % W, y = (i / W) | 0;
+    const w = clamp(Math.sqrt(area) * 0.18, 3, 16);
+    const a = vertical ? Math.PI / 2 + PR.gauss() * 0.1 : hAx + PR.gauss() * 0.1;
+    const path = line(x, y, a, w * (1.5 + PR() * 2), 0);
+    lay(x, y, a, w * (1.5 + PR() * 2), w, colour(path, y), { end: 'lift', load: 0.8 });
+  }
+}
+function paintTree(f) {
+  const t = TREES[f.id - 5000];
+  if (!t) return;
+  const fid = f.id, area = f.px.length;
+  if (area < 6) return;
+  const fw = f.x1 - f.x0 + 1, fh = f.y1 - f.y0 + 1;
+  const cxs = (f.x0 + f.x1) / 2;
+  if (t.kind === 'cypress') {
+    const w = Math.max(3, fw * 0.45);
+    const nn = Math.max(3, Math.round(area / (w * w * 2)));
+    for (let k = 0; k < nn; k++) {
+      const i = f.px[(PR() * area) | 0]; const x = i % W, y = (i / W) | 0;
+      const c0 = mcAt(i);
+      const c = jitter(pc(c0, { sat: 1.3, val: 0.95 }), 0.06);
+      const right = x > cxs + fw * 0.1 && MLIT[i] > 0;
+      stroke({ path: line(x, y, Math.PI / 2 + PR.gauss() * 0.12, w * (1.5 + PR() * 2), PR.gauss() * 2), w: w * (0.7 + 0.5 * PR()), col: right ? pmix(c, lin([0.35, 0.42, 0.16]), 0.35) : c,
+               load: 0.9, press: 0.9, reach: 4, end: PR() < 0.6 ? 'flick' : 'lift', shape: 'filbert', relief: 0.5, pickup: 0.35, mask: maskId(fid, ji(), ji()) });
+    }
+  } else if (t.kind === 'pine') {
+    // the canopy: flat sweeps, dark beneath, lit above; then the trunk under it
+    const w = Math.max(4, fh * 0.35);
+    const nn = Math.max(4, Math.round(area / (w * w * 2.5)));
+    for (let k = 0; k < nn; k++) {
+      const i = f.px[(PR() * area) | 0]; const x = i % W, y = (i / W) | 0;
+      const c = jitter(pc(mcAt(i), { sat: 1.3 }), 0.06);
+      stroke({ path: line(x, y, PR.gauss() * 0.15, w * (2 + PR() * 2.5), -PR() * 3), w: w * (0.7 + 0.5 * PR()), col: c, load: 0.9, press: 0.9, reach: 4, end: pickEnd(0.4),
+               shape: 'filbert', relief: 0.55, pickup: 0.35, mask: maskId(fid, ji(), ji()) });
+    }
+  } else {
+    // olive and fig: a few round dabs, silver-green in the light, dark beneath
+    const w = Math.max(3, Math.min(fw, fh) * 0.6);
+    const nn = Math.max(2, Math.round(area / (w * w * 1.4)));
+    for (let k = 0; k < nn; k++) {
+      const i = f.px[(PR() * area) | 0]; const x = i % W, y = (i / W) | 0;
+      const c = jitter(pc(mcAt(i), { sat: 1.25 }), 0.07);
+      const a = PR() * Math.PI;
+      stroke({ path: line(x, y, a, w * (0.7 + PR() * 0.9), PR.gauss() * w * 0.3), w: w * (0.7 + 0.4 * PR()), col: c, load: 0.95, press: 0.9, reach: 3, end: PR() < 0.5 ? 'flick' : 'stop',
+               shape: 'round', relief: 0.6, pickup: 0.3, mask: maskId(fid, ji(), ji()) });
+    }
+  }
+}
+
+LOG('painter ready');
+
+// ======================================================================
+//  The water, the rock we stand on, boats, the lights and the accents.
+// ======================================================================
+// --- a wave field on the water plane (world x, z): +1 the backs that mirror the pale sky, -1 the faces that hold the deep
+function waveAt(x, z) {
+  const a = Math.sin(x * 0.55 + z * 0.95 + 1.3 * Math.sin(x * 0.11 + z * 0.07));
+  const b = Math.sin(x * -0.31 + z * 1.6 + 2.1);
+  const c = Math.sin(x * 0.9 + z * 0.4 + 0.7);
+  return clamp(0.55 * a + 0.35 * b + 0.25 * c + 0.6 * (fbm(x / 9, z / 9, 61, 2) - 0.5), -1.3, 1.3);
+}
+function seaZ(Y) { return F * CAMH / Math.max(Y + 0.5 - CY, 0.5); }
+// --- the rock in the near corner: limestone facets in screen space
+const ROCK_TOP = [[-20, 1135], [110, 1160], [250, 1205], [370, 1252], [462, 1318], [548, 1392], [612, 1462], [668, 1540], [700, 1610]];
+const ROCKS_SMALL = [[805, 1560, 95, 30]];
+function rockXAtY(y) {
+  for (let k = 0; k < ROCK_TOP.length - 1; k++) { const a = ROCK_TOP[k], b = ROCK_TOP[k + 1]; if (y >= a[1] && y <= b[1]) return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]); }
+  return y < ROCK_TOP[0][1] ? -100 : 700;
+}
+function rockEdgeY(x) {
+  for (let k = 0; k < ROCK_TOP.length - 1; k++) {
+    const a = ROCK_TOP[k], b = ROCK_TOP[k + 1];
+    if (x >= a[0] && x <= b[0]) { const t = (x - a[0]) / (b[0] - a[0]); return a[1] + (b[1] - a[1]) * t + 7 * (fbm(x / 40, 3.3, 71, 2) - 0.5); }
+  }
+  return 1e9;
+}
+const RID = new Int32Array(N).fill(-1);   // rock facet id
+const RCELL = [];
+(function buildRock() {
+  const R = makeRng(909);
+  const inMain = (x, y) => y > rockEdgeY(x);
+  const inSmall = (x, y) => { for (let k = 0; k < ROCKS_SMALL.length; k++) { const r = ROCKS_SMALL[k]; const dx = (x - r[0]) / r[2], dy = (y - r[1]) / r[3]; if (dx * dx + dy * dy * (dy < 0 ? 1.6 : 0.8) < 1 + 0.25 * (fbm(x / 14, y / 14, 72 + k, 2) - 0.5)) return k + 1; } return 0; };
+  // seeds; each facet takes the rock's coherent lie at its seed, turned a little
+  for (let k = 0; k < 230; k++) {
+    const x = R() * 980 - 20, y = 1120 + R() * 500;
+    const sm = inSmall(x, y);
+    if (!inMain(x, y) && !sm) continue;
+    const big = 0.8 + 1.1 * clamp((1600 - y) / 450 * 0.5 + (700 - x) / 700 * 0.5, 0, 1);
+    const n1 = fbm(x / 260, y / 260, 81, 2) - 0.5, n2 = fbm(x / 110, y / 110, 82, 2) - 0.5;
+    let nx = 0.05 + 1.3 * n1 + 0.25 * (R() - 0.5), ny = 0.82 + 0.5 * n2 + 0.2 * (R() - 0.5), nz = 0.5 + 0.2 * (R() - 0.5);
+    const toWater = sm ? 30 * (R()) : rockXAtY(y) - x;
+    if (toWater < 90) { const t = 1 - toWater / 90; nx = lerp(nx, 0.75 + 0.3 * (R() - 0.5), t * 0.85); ny = lerp(ny, 0.25, t * 0.6); }
+    // strata: some facets are the risers of ledges, facing us and in half shade
+    if (R() < 0.22) { ny *= 0.25; nz = 0.9; nx -= 0.3; }
+    const m = Math.hypot(nx, ny, nz); nx /= m; ny /= m; nz /= m;
+    RCELL.push({ x, y, nx, ny, nz, big, small: sm });
+  }
+  // nearest seed per pixel (with a little warp so facet edges are not ruler-straight)
+  for (let y = 1100; y < H; y++) for (let x = 0; x < 1000; x++) {
+    const sm = inSmall(x, y);
+    if (!inMain(x, y) && !sm) continue;
+    const wx = x + 9 * (vnoise(x / 30, y / 30, 74) - 0.5), wy = y + 9 * (vnoise(x / 30, y / 30, 75) - 0.5);
+    let best = 1e9, bi = -1;
+    for (let k = 0; k < RCELL.length; k++) {
+      const c = RCELL[k];
+      if ((c.small || 0) !== sm) continue;
+      const d = ((wx - c.x) * (wx - c.x) + (wy - c.y) * (wy - c.y) * 1.8) / (c.big * c.big);
+      if (d < best) { best = d; bi = k; }
+    }
+    RID[y * W + x] = bi;
+  }
+})();
+const SUNS = [SUN[0], SUN[1], -SUN[2]];       // the sun in screen-facing terms (x right, y up, z toward us)
+function rockColour(c, y) {
+  const ndl = c.nx * SUNS[0] + c.ny * SUNS[1] + c.nz * SUNS[2];
+  const lit = clamp((ndl - 0.25) * 1.6, 0, 1);
+  const sunC = [0.97, 0.86, 0.66], halfC = [0.80, 0.62, 0.52], shadeC = [0.40, 0.38, 0.56];
+  let col = lit > 0.5 ? [lerp(halfC[0], sunC[0], (lit - 0.5) * 2), lerp(halfC[1], sunC[1], (lit - 0.5) * 2), lerp(halfC[2], sunC[2], (lit - 0.5) * 2)]
+    : [lerp(shadeC[0], halfC[0], lit * 2), lerp(shadeC[1], halfC[1], lit * 2), lerp(shadeC[2], halfC[2], lit * 2)];
+  if (lit < 0.3 && y > 1350) col = [col[0] * 0.95, col[1] * 1.02 + 0.02, col[2]];
+  return { col, lit };
+}
+
+function paintRock() {
+  // first a brush lay-in so nothing of the ground is left, then knife planes per facet
+  for (let k = 0; k < RCELL.length; k++) {
+    const c = RCELL[k], { col } = rockColour(c, c.y), fid = k, sz = 40 * c.big;
+    for (let j = 0; j < 3; j++) {
+      stroke({ path: line(c.x + PR.gauss() * sz * 0.3, c.y + PR.gauss() * sz * 0.3, PR() * 3.14, sz * 1.4, 0), w: sz, col: lin(col.map((v) => v * 0.94)), load: 1.2, press: 0.9, reach: 8,
+               end: 'lift', shape: 'flat', relief: 0.2, pickup: 0.3, dry: -0.3, mask: (idx) => RID[idx] === fid ? 1 : 0 });
+    }
+  }
+  for (let k = 0; k < RCELL.length; k++) {
+    const c = RCELL[k];
+    const { col, lit } = rockColour(c, c.y);
+    const fid = k, sz = 30 * c.big;
+    const a0 = Math.atan2(-c.ny, c.nx) + Math.PI / 2 + PR.gauss() * 0.3;
+    for (let j = 0; j < 6; j++) {
+      const x = c.x + PR.gauss() * sz * 0.55, y = c.y + PR.gauss() * sz * 0.45;
+      if (RID[IDX(x, y)] !== fid) continue;
+      const v = 1 + (PR() - 0.5) * 0.1;
+      const cc = lin([clamp(col[0] * v, 0, 1), clamp(col[1] * v, 0, 1), clamp(col[2] * v * (1 + (PR() - 0.5) * 0.06), 0, 1)]);
+      stroke({ path: line(x, y, a0 + PR.gauss() * 0.25, sz * (0.9 + PR() * 0.9), 0), w: sz * (0.7 + 0.5 * PR()), col: cc, col2: lin([clamp(col[0] * 1.05, 0, 1), col[1], col[2] * 0.95]), mix2: 0.2,
+               load: lit > 0.5 ? 1.2 : 0.85, press: 0.9, shape: 'knife', end: 'stop', reach: 2.5 + PR() * 2, pickup: 0.35, relief: lit > 0.5 ? 1.35 : 0.55,
+               mask: (idx) => RID[idx] === fid ? 1 : 0 });
+    }
+  }
+  // cracks along some facet seams, darker where the facet beneath is in shade
+  for (let y = 1110; y < H; y += 4) for (let x = 0; x < 1000; x += 4) {
+    const i = y * W + x, r = RID[i];
+    if (r < 0) continue;
+    const rr = RID[i + 4], rd = RID[i + 4 * W];
+    if (((rr >= 0 && rr !== r) || (rd >= 0 && rd !== r)) && PR() < 0.07) {
+      const lt = rockColour(RCELL[r], y).lit;
+      const a = PR() < 0.6 ? -0.25 + PR.gauss() * 0.3 : PR() * Math.PI;
+      stroke({ path: line(x, y, a, 14 + PR() * 34, PR.gauss() * 3), w: 2.5 + PR() * 3.5, col: lt > 0.5 ? lin([0.42, 0.30, 0.30]) : lin([0.18, 0.16, 0.26]), load: 0.85, press: 0.7, end: 'flick',
+               shape: 'round', reach: 3, pickup: 0.5, relief: 0.3, mask: (idx) => RID[idx] >= 0 ? 1 : 0 });
+    }
+  }
+  // the wet dark foot where the water laps
+  for (let y = 1140; y < H; y += 7) {
+    const x = rockXAtY(y);
+    if (PR() < 0.4) continue;
+    stroke({ path: line(x - 6, y + 4, 0.9 + PR.gauss() * 0.3, 18 + PR() * 20, 0), w: 6 + PR() * 7, col: lin([0.30, 0.28, 0.32]), col2: lin([0.20, 0.34, 0.34]), mix2: 0.4, load: 0.7, press: 0.7,
+             end: 'lift', shape: 'filbert', reach: 3, pickup: 0.5, relief: 0.35, mask: (idx) => RID[idx] >= 0 ? 1 : 0 });
+  }
+}
+
+function seaOK(idx) { return MID[idx] === 1 && RID[idx] < 0; }
+function paintSea() {
+  const deepC = lin([0.05, 0.15, 0.45]), faceC = lin([0.16, 0.50, 0.78]), tqC = lin([0.16, 0.60, 0.66]);
+  // 1) the body of the water in perspective bands: troughs deep, faces bright, backs pale with sky
+  for (let Y = CY + 1; Y < H + 40;) {
+    const z = seaZ(Y);
+    const w = clamp(0.42 * F / z, 2.5, 84);
+    const dy = Math.max(1.5, w * 0.42);
+    const nearT = clamp((Y - CY) / 700, 0, 1);
+    for (let X = -60 - PR() * w * 3; X < W + 60;) {
+      const len = w * (2.5 + PR() * 5) * (z > 500 ? 1.6 : 1);
+      const sx = X + len * 0.5, sy = Y + PR.gauss() * dy * 0.3;
+      const i = IDX(sx, sy);
+      if (seaOK(i)) {
+        const zz = seaZ(sy), xw = (sx - CX) * zz / F;
+        const wv = waveAt(xw, zz);
+        const base = pc(mcAt(i), { sat: 1.2 });
+        const skyC = pc(skyCol(sx, CY - (sy - CY) * 0.25), { sat: 1.1 });
+        let c, c2;
+        if (wv < -0.5) { c = pmix(base, deepC, 0.42 + 0.25 * nearT); c2 = pmix(c, lin([0.18, 0.14, 0.45]), 0.3); }
+        else if (wv < 0.05) { c = pmix(base, deepC, 0.12); c2 = pmix(c, faceC, 0.25); }
+        else if (wv < 0.65) { c = pmix(base, faceC, 0.25 + 0.25 * nearT); c2 = pmix(c, tqC, 0.35); }
+        else { c = pmix(base, skyC, 0.3 + 0.2 * (1 - nearT)); c2 = pmix(c, faceC, 0.3); }
+        c = jitter(c, 0.035);
+        // the path rides the swell: a gentle S
+        const amp = w * (0.15 + 0.25 * nearT) * (PR() - 0.5) * 2;
+        const a = PR.gauss() * (0.015 + 0.05 * nearT);
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const path = [];
+        for (let q = 0; q <= 3; q++) { const t = q / 3 - 0.5, px = t * len, py = amp * Math.sin((t + 0.5) * Math.PI * (1 + PR() * 0.6)); path.push([sx + px * ca - py * sa, sy + px * sa + py * ca]); }
+        stroke({ path, w: w * (0.75 + 0.5 * PR()), col: c, col2: jitter(c2, 0.04), mix2: 0.32, load: 0.85 + 0.4 * PR(), press: 0.8 + 0.25 * PR(),
+                 reach: 5 + 6 * PR(), end: pickEnd(0.45), tail: 0.3 + 0.4 * PR(), shape: PR() < 0.55 ? 'filbert' : 'flat', relief: 0.5 + 0.5 * nearT, pickup: 0.55,
+                 mask: (idx) => seaOK(idx) ? 1 : 0, pr: pres() });
+      }
+      X += len * (0.42 + 0.4 * PR());
+    }
+    Y += dy * (0.7 + 0.6 * PR());
+  }
+  // 2) reflections of the village: vertical touches pulled down from the shore, then broken by ripples
+  for (let X = 0; X < W; X += 2) {
+    const sy = SHORE_Y[X];
+    if (sy < CY - 500 || sy < 0 || PR() > 0.6) continue;
+    const dy = 5 + Math.pow(PR(), 1.5) * 170;
+    const y = sy + dy, i = IDX(X, y);
+    if (!seaOK(i)) continue;
+    const c = jitter(pc(mcAt(i), { sat: 1.25 }), 0.04);
+    stroke({ path: line(X, y, Math.PI / 2 + PR.gauss() * 0.04, 10 + PR() * 30, PR.gauss() * 1.5), w: 3.5 + PR() * 6, col: c, load: 0.9, press: 0.8, reach: 4, end: 'lift', shape: 'flat',
+             relief: 0.55, pickup: 0.45, mask: (idx) => seaOK(idx) ? 1 : 0 });
+  }
+  for (let k = 0; k < 1100; k++) {
+    const X = PR() * W, sy = SHORE_Y[X | 0];
+    if (sy < 0) continue;
+    const y = sy + 3 + Math.pow(PR(), 1.25) * 180, i = IDX(X, y);
+    if (!seaOK(i)) continue;
+    const z = seaZ(y), xw = (X - CX) * z / F, wv = waveAt(xw * 1.7, z * 1.7);
+    if (Math.abs(wv) < 0.3) continue;
+    const base = wv > 0 ? pc(skyCol(X, CY - 250), { sat: 1.1 }) : lin([0.08, 0.22, 0.56]);
+    const c = jitter(pmix(pc(mcAt(i)), base, 0.5), 0.05);
+    stroke({ path: line(X, y, PR.gauss() * 0.03, 16 + PR() * 44, PR.gauss() * 2), w: 2.5 + PR() * 4, col: c, load: 0.85, press: 0.8, reach: 4, end: pickEnd(0.5), shape: 'filbert',
+             relief: 0.5, pickup: 0.45, mask: (idx) => seaOK(idx) ? 1 : 0 });
+  }
+  // 3) turquoise over the pale bottom near our rock, cut by the darker weed
+  for (let k = 0; k < 160; k++) {
+    const y = 1150 + PR() * 460, xr = rockXAtY(Math.min(y, 1600));
+    const x = xr + 10 + Math.pow(PR(), 1.4) * 380;
+    const i = IDX(x, y);
+    if (!seaOK(i)) continue;
+    const near = clamp(1 - (x - xr) / 380, 0, 1);
+    const c = jitter(PR() < 0.75 ? pmix(lin([0.16, 0.60, 0.62]), lin([0.40, 0.80, 0.70]), PR() * near) : lin([0.08, 0.30, 0.40]), 0.05);
+    const w = 16 + PR() * 30;
+    stroke({ path: line(x, y, 0.45 + PR.gauss() * 0.3, w * (2 + 3 * PR()), PR.gauss() * w * 0.4), w, col: c, col2: lin([0.12, 0.42, 0.56]), mix2: 0.3, load: 0.9, press: 0.85,
+             reach: 5, end: pickEnd(0.45), shape: 'filbert', relief: 0.65, pickup: 0.55, opacity: 0.35 + 0.6 * near, mask: (idx) => seaOK(idx) ? 1 : 0 });
+  }
+}
+function rockXAt(y) { // the rock's right edge at a row
+  for (let k = 0; k < ROCK_TOP.length - 1; k++) { const a = ROCK_TOP[k], b = ROCK_TOP[k + 1]; if (y >= a[1] && y <= b[1]) return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]); }
+  return y < ROCK_TOP[0][1] ? -100 : 700;
+}
+
+// --- boats: a fishing boat riding at anchor off the headland, small ones at the quay, a far sail
+function polyMask(poly) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const p of poly) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+  x0 = Math.floor(x0) - 1; y0 = Math.floor(y0) - 1; x1 = Math.ceil(x1) + 1; y1 = Math.ceil(y1) + 1;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1, M = new Uint8Array(bw * bh);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    const px = x0 + x + 0.5, py = y0 + y + 0.5;
+    let ins = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i], b = poly[j];
+      if ((a[1] > py) !== (b[1] > py) && px < (b[0] - a[0]) * (py - a[1]) / (b[1] - a[1]) + a[0]) ins = !ins;
+    }
+    M[y * bw + x] = ins ? 1 : 0;
+  }
+  return (idx) => { const x = idx % W - x0, y = ((idx / W) | 0) - y0; return (x < 0 || y < 0 || x >= bw || y >= bh) ? 0 : M[y * bw + x]; };
+}
+function boat(xw, zw, lenM, dir, hull, band, opt) {
+  opt = opt || {};
+  const yW = CY + F * CAMH / zw, s = F / zw;
+  const L = lenM * s, Hh = 0.85 * s;
+  const cx = CX + F * xw / zw;
+  const bowX = cx + dir * L * 0.5, sternX = cx - dir * L * 0.5;
+  const X = (t) => lerp(sternX, bowX, t);
+  const sheer = (t) => yW - Hh * (1 + 0.5 * Math.pow(t, 2.4)) + Hh * 0.08 * Math.sin(t * Math.PI);
+  const keel = (t) => t < 0.82 ? yW : yW - (t - 0.82) / 0.18 * Hh * 1.2;
+  const top = [], bot = [];
+  for (let k = 0; k <= 12; k++) { const t = k / 12; top.push([X(t), sheer(t)]); bot.push([X(t), keel(t) + (t < 0.82 ? 1 : 0)]); }
+  const poly = top.concat(bot.reverse());
+  const m = polyMask(poly);
+  // reflection: the hull broken and pulled down by the ripples
+  const R = makeRng(((xw * 13) | 0) + 77);
+  for (let k = 0; k < 14; k++) {
+    const t = R(), y = yW + 2 + Math.pow(R(), 0.8) * Hh * 1.8;
+    const c = R() < 0.55 ? pmix(lin(hull), lin([0.18, 0.40, 0.70]), 0.35 + 0.3 * R()) : pmix(lin(band), lin([0.12, 0.30, 0.6]), 0.5);
+    stroke({ path: line(X(t), y, R.gauss() * 0.03, L * (0.1 + 0.25 * R()), R.gauss()), w: Math.max(2, Hh * (0.18 + 0.2 * R())), col: c, load: 0.8, press: 0.8, reach: 4, end: 'lift', shape: 'flat', relief: 0.45, pickup: 0.5, mask: seaMask });
+  }
+  // the hull side, laid along its length
+  const rows = Math.max(2, Math.round(Hh * 1.3 / Math.max(3, Hh * 0.45)));
+  for (let r = 0; r < rows; r++) {
+    const f = (r + 0.5) / rows;
+    const pts = [];
+    for (let k = 0; k <= 4; k++) { const t = -0.04 + k / 4 * 1.08; pts.push([X(t), lerp(sheer(clamp(t, 0, 1)), keel(clamp(t, 0, 1)), f)]); }
+    const shadeBelow = f > 0.6;
+    const c = shadeBelow ? pmix(lin(hull), lin([0.42, 0.46, 0.72]), 0.35) : jitter(lin(hull), 0.02);
+    stroke({ path: pts, w: Hh * 1.3 / rows * 1.5, col: c, col2: lin(hull), mix2: 0.2, load: 1.15, press: 0.9, reach: 12, end: 'stop', shape: 'flat', relief: 1.0, pickup: 0.2, mask: m, wobble: 0.01 });
+  }
+  // the coloured band under the gunwale, the rail, and a glint of the far gunwale's inside
+  const bandPts = [], railPts = [], inPts = [];
+  for (let k = 0; k <= 4; k++) { const t = k / 4; bandPts.push([X(t), sheer(t) + Hh * 0.22]); railPts.push([X(t), sheer(t) + 0.5]); inPts.push([X(t * 0.92 + 0.02), sheer(t * 0.92 + 0.02) - Hh * 0.12]); }
+  stroke({ path: inPts, w: Math.max(2, Hh * 0.22), col: lin([0.30, 0.20, 0.16]), load: 1, press: 0.8, reach: 12, end: 'lift', shape: 'flat', relief: 0.4 });
+  stroke({ path: bandPts, w: Math.max(2, Hh * 0.3), col: lin(band), col2: pmix(lin(band), lin([1, 1, 1]), 0.15), mix2: 0.3, load: 1.05, press: 0.85, reach: 12, end: 'stop', shape: 'flat', relief: 0.8, mask: m });
+  stroke({ path: railPts, w: Math.max(1.5, Hh * 0.12), col: lin([0.52, 0.32, 0.16]), load: 1.0, press: 0.7, reach: 14, end: 'flick', shape: 'round', relief: 0.6 });
+  return { yW, L, Hh, X, sheer, s };
+}
+function seaMask(idx) { return MID[idx] === 1 && RID[idx] < 0 ? 1 : 0; }
+function paintBoats() {
+  const b = boat(23, 100, 6.8, -1, [0.96, 0.95, 0.91], [0.10, 0.36, 0.68]);
+  // a little wheelhouse, its shaded side, a mast with a furled sail
+  const hx0 = b.X(0.28), hx1 = b.X(0.45), hy = b.sheer(0.36);
+  const wh = polyMask([[hx0, hy - b.Hh * 0.1], [hx1, hy - b.Hh * 0.1], [hx1 - 3, hy - b.Hh * 1.05], [hx0 + 2, hy - b.Hh * 1.0]]);
+  for (let k = 0; k < 3; k++) stroke({ path: [[Math.min(hx0, hx1) - 4, hy - b.Hh * (0.25 + k * 0.3)], [Math.max(hx0, hx1) + 4, hy - b.Hh * (0.25 + k * 0.3)]], w: b.Hh * 0.45, col: jitter(lin([0.95, 0.93, 0.88]), 0.02), load: 1.2, press: 0.9, reach: 8, end: 'stop', shape: 'flat', relief: 1.1, mask: wh });
+  stroke({ path: [[hx0 + (hx1 - hx0) * 0.25, hy - b.Hh * 0.6], [hx0 + (hx1 - hx0) * 0.55, hy - b.Hh * 0.62]], w: b.Hh * 0.28, col: lin([0.14, 0.18, 0.30]), load: 1, press: 0.8, reach: 8, end: 'stop', shape: 'flat', relief: 0.5 });
+  stroke({ path: [[Math.max(hx0, hx1) - 2, hy - b.Hh * 0.1], [Math.max(hx0, hx1) - 3, hy - b.Hh * 1.0]], w: 4, col: lin([0.52, 0.56, 0.80]), load: 1, press: 0.8, reach: 8, end: 'stop', shape: 'flat', relief: 0.6 });
+  const mx = b.X(0.66), my = b.sheer(0.66);
+  stroke({ path: [[mx, my], [mx + 1.5, my - b.Hh * 3.4]], w: 2.6, col: lin([0.40, 0.26, 0.15]), load: 1, press: 0.8, reach: 12, end: 'lift', shape: 'round', relief: 0.5 });
+  stroke({ path: [[mx + 1, my - b.Hh * 0.6], [mx + 2, my - b.Hh * 2.6]], w: 5, col: lin([0.86, 0.80, 0.66]), load: 1.1, press: 0.8, reach: 8, end: 'flick', shape: 'filbert', relief: 0.9 });
+  // boats at the quay
+  boat(-30, 221, 5.4, 1, [0.93, 0.92, 0.88], [0.62, 0.17, 0.12]);
+  boat(-12, 228, 4.6, -1, [0.14, 0.32, 0.56], [0.93, 0.91, 0.85]);
+  boat(-47, 211, 4.8, 1, [0.93, 0.90, 0.84], [0.16, 0.48, 0.38]);
+  // far out on the open sea: one sail catching the sun
+  const zf = 1900, sx = CX + F * 600 / zf, sy = CY + F * CAMH / zf;
+  stroke({ path: [[sx - 1, sy - 1], [sx + 10, sy - 1]], w: 3, col: lin([0.85, 0.86, 0.86]), load: 1, press: 0.8, reach: 8, end: 'stop', shape: 'flat', relief: 0.5 });
+  stroke({ path: [[sx + 4, sy - 3], [sx + 5, sy - 20]], w: 6, col: lin([1.0, 0.98, 0.93]), load: 1.25, press: 0.85, reach: 8, end: 'flick', shape: 'flat', relief: 1.3 });
+}
+
+// --- windows, doors, shutters: placed on the facades in the world, a few, not all
+function paintOpenings() {
+  const R = makeRng(515);
+  for (const b of BOX) {
+    if (b.kind !== 'house' && b.kind !== 'church' && b.kind !== 'chapel' && b.kind !== 'tower') continue;
+    for (const face of [0, 1, 3]) {
+      const fid = 10000 + b.id * 16 + face, f = FACES.get(fid);
+      if (!f || f.px.length < 260) continue;
+      const lit = f.lit;
+      const half = face === 0 ? b.hx : b.hz;
+      const ground = Math.max(b.y0 + 0.8, hAt(b.cx - b.ez[0] * b.hz, b.cz - b.ez[1] * b.hz) + 0.2);
+      const storeys = Math.max(1, Math.floor((b.y1 - ground - 0.4) / 2.9));
+      const cols = Math.max(1, Math.floor((half * 2 - 1.2) / 2.8));
+      for (let s = 0; s < storeys; s++) for (let c = 0; c < cols; c++) {
+        if (R() > (b.kind === 'tower' ? 0.9 : (lit > 0.15 ? 0.32 : 0.14))) continue;
+        const u = -half + 1.4 + (c + 0.5) * (half * 2 - 2.8) / cols + (R() - 0.5) * 0.3;
+        const yy = ground + 1.5 + s * 2.9 + (s === 0 && R() < 0.4 ? -0.4 : 0);
+        let wx, wz;
+        if (face === 0) { wx = b.cx + b.ex[0] * u - b.ez[0] * (b.hz + 0.05); wz = b.cz + b.ex[1] * u - b.ez[1] * (b.hz + 0.05); }
+        else { const sg = face === 1 ? 1 : -1; wx = b.cx + b.ex[0] * sg * (b.hx + 0.05) + b.ez[0] * u; wz = b.cz + b.ex[1] * sg * (b.hx + 0.05) + b.ez[1] * u; }
+        const p = proj(wx, yy, wz), pt = proj(wx, yy + (s === 0 && R() < 0.5 ? 2.0 : 1.25), wz);
+        const i = IDX(p[0], p[1]);
+        if (MID[i] !== fid || MID[IDX(pt[0], pt[1])] !== fid) continue;
+        const hpx = Math.abs(p[1] - pt[1]) * 0.85, wpx = Math.max(2.2, hpx * 0.62 * (face === 0 ? 1 : 0.6));
+        if (MID[IDX(p[0] - wpx, p[1])] !== fid || MID[IDX(p[0] + wpx, p[1])] !== fid) continue;
+        let col;
+        if (lit > 0.15) {
+          const r = R();
+          col = r < 0.42 ? lin([0.10, 0.14, 0.26]) : (r < 0.7 ? lin([0.10, 0.36, 0.52]) : (r < 0.85 ? lin([0.16, 0.42, 0.30]) : lin([0.42, 0.20, 0.14])));
+        } else col = pmix(pc(mcAt(i)), lin([0.12, 0.13, 0.30]), 0.6);
+        stroke({ path: [[p[0], p[1]], [pt[0] + (R() - 0.5) * 0.6, pt[1] + hpx * 0.15]], w: wpx, col, load: 0.95, press: 0.85, reach: 6, end: R() < 0.5 ? 'stop' : 'lift', shape: R() < 0.5 ? 'flat' : 'filbert', relief: 0.4, pickup: 0.35, wobble: 0.04, mask: maskId(fid, 0, 0) });
+      }
+    }
+  }
+  // the belfry: dark arched openings near the top of the tower
+  const tw = BOX.find((b) => b.kind === 'tower');
+  if (tw) for (const face of [0, 1]) {
+    const u = 0, yy = tw.y1 - 2.6;
+    let wx, wz;
+    if (face === 0) { wx = tw.cx - tw.ez[0] * (tw.hz + 0.05); wz = tw.cz - tw.ez[1] * (tw.hz + 0.05); }
+    else { wx = tw.cx + tw.ex[0] * (tw.hx + 0.05); wz = tw.cz + tw.ex[1] * (tw.hx + 0.05); }
+    const p = proj(wx, yy, wz), pt = proj(wx, yy + 2.0, wz);
+    if (MID[IDX(p[0], p[1])] < 10000) continue;
+    stroke({ path: [[p[0], p[1]], [pt[0], pt[1]]], w: Math.abs(p[1] - pt[1]) * (face === 0 ? 0.55 : 0.35), col: lin([0.12, 0.12, 0.25]), load: 1, press: 0.8, reach: 6, end: 'flick', shape: 'filbert', relief: 0.4 });
+  }
+}
+// --- bougainvillea and a little life on the walls
+function paintFlowers() {
+  const R = makeRng(717);
+  let placed = 0;
+  for (const b of BOX) {
+    if (b.kind !== 'house' || b.row > 3 || b.dazzle || R() > 0.3) continue;
+    const fid = 10000 + b.id * 16, f = FACES.get(fid);
+    if (!f || f.px.length < 1500 || f.lit < 0.2) continue;
+    const u = (R() < 0.5 ? -1 : 1) * b.hx * (0.55 + 0.3 * R());
+    const wx = b.cx + b.ex[0] * u - b.ez[0] * (b.hz + 0.3), wz = b.cz + b.ex[1] * u - b.ez[1] * (b.hz + 0.3);
+    const g = Math.max(b.y0 + 0.5, hAt(wx, wz));
+    const s = F / wz, top = proj(wx, g + 3.4 + R() * 1.2, wz);
+    if (MID[IDX(top[0], top[1])] !== fid) continue;
+    // leaves first, then the flowers cascading from a ledge, wider above, trailing below
+    for (let k = 0; k < 34; k++) {
+      const leaf = k < 12;
+      const t = Math.pow(R(), 0.8);
+      const x = top[0] + R.gauss() * s * (1.3 - 0.6 * t), y = top[1] + t * s * 2.6 + R.gauss() * s * 0.25;
+      const c = leaf ? lin([0.10 + 0.08 * R(), 0.26 + 0.1 * R(), 0.10]) : (R() < 0.55 ? lin([0.78, 0.08, 0.40]) : (R() < 0.6 ? lin([0.90, 0.26, 0.55]) : lin([0.60, 0.05, 0.30])));
+      stroke({ path: line(x, y, Math.PI / 2 + R.gauss() * 0.8, s * (0.35 + R() * 0.5), 0), w: s * (0.28 + R() * 0.3), col: c, load: 1.1, press: 0.85, reach: 3, end: R() < 0.5 ? 'flick' : 'stop',
+               shape: 'round', relief: 0.9, pickup: 0.25, wobble: 0.1 });
+    }
+    if (++placed >= 3) break;
+  }
+}
+
+// --- the lights: after the film has set, the sun laid on thick
+function paintLights() {
+  const faces = [...FACES.values()].filter((f) => f.id >= 10000 && (f.lit > 0.55 || (BOX[Math.floor((f.id - 10000) / 16)].dazzle && (f.id - 10000) % 16 === 0)) && f.px.length > 40);
+  for (const f of faces) {
+    const fid = f.id, bi = Math.floor((fid - 10000) / 16), face = (fid - 10000) % 16, b = BOX[bi];
+    if (face >= 5 || b.kind === 'mole') continue;
+    const dz = !!b.dazzle && face === 0;
+    const fw = f.x1 - f.x0 + 1, fh = f.y1 - f.y0 + 1, area = f.px.length;
+    const w = clamp(Math.min(fw, fh) * 0.6, 3, 30);
+    const n = dz ? Math.round(area / (w * w * 1.2)) : Math.max(1, Math.round(area / (w * w * 5) * (f.lit - 0.35) * 2.5));
+    const strength = clamp((f.lit - 0.42) / 0.35, 0, 1);
+    for (let k = 0; k < n; k++) {
+      const i = f.px[(PR() * area) | 0];
+      const x = i % W, y = (i / W) | 0;
+      const c0 = mcAt(i);
+      if (lum(c0) < 0.72) continue;
+      const vert = PR() < 0.7;
+      const len = vert ? clamp(fh * (0.4 + 0.5 * PR()), w, w * 4) : clamp(fw * (0.4 + 0.5 * PR()), w, w * 4);
+      const a = vert ? Math.PI / 2 + PR.gauss() * 0.04 : faceAxis(b, face) + PR.gauss() * 0.04;
+      let c = pc(c0, { sat: 1.2, val: 1.03 });
+      if (dz) c = pmix(lin([1.0, 0.985, 0.94]), lin([1.0, 0.95, 0.82]), PR() * 0.35);
+      else c = jitter(pmix(lin([0.96, 0.91, 0.80]), lin([0.99, 0.96, 0.88]), strength), 0.015);
+      stroke({ path: line(x, y, a, len, PR.gauss() * 1.5), w: w * (0.8 + 0.4 * PR()), col: c, col2: lin([1.0, 0.95, 0.84]), mix2: 0.15, load: dz ? 1.35 : 1.0 + 0.2 * strength,
+               press: 0.85, reach: 6, end: PR() < 0.5 ? 'stop' : 'lift', shape: 'flat', relief: dz ? 1.7 : 1.2, pickup: 0.15, mask: maskId(fid, ji(), ji()), wobble: 0.02 });
+    }
+  }
+  // light on the water: a few bold strokes of pale sky on the backs of the swell, loaded, running dry at the end
+  const R = makeRng(818);
+  const spots = [[1480, 1000, 0.9], [1720, 1080, 1.1], [1250, 1170, 1.3], [2080, 1150, 1.2], [1600, 1330, 1.6], [950, 1060, 0.9], [2230, 960, 0.8], [1160, 905, 0.65], [1960, 1440, 1.7], [880, 1350, 1.4]];
+  for (const [x, y, s] of spots) {
+    const xx = x + R.gauss() * 30 * s, yy = y + R.gauss() * 6 * s;
+    if (!seaMask(IDX(xx, yy))) continue;
+    const c = pmix(lin([0.80, 0.90, 0.94]), lin([0.97, 0.95, 0.86]), R() * 0.7);
+    const len = (90 + R() * 120) * s;
+    stroke({ path: [[xx - len / 2, yy], [xx, yy - (2 + R() * 4) * s], [xx + len / 2, yy + R.gauss() * 3 * s]], w: (7 + R() * 5) * s, col: c, col2: lin([0.50, 0.78, 0.88]), mix2: 0.3, load: 1.0, press: 0.8,
+             reach: 4, end: 'lift', tail: 0.45, shape: 'flat', relief: 1.1, pickup: 0.25, mask: seaMask });
+  }
+  // the foam where the water meets the rock
+  for (let y = 1140; y < H; y += 6) {
+    const x = rockXAtY(y);
+    if (x < 0 || x > 1000) continue;
+    if (R() < 0.45) continue;
+    const c = pmix(lin([0.95, 0.96, 0.95]), lin([0.70, 0.86, 0.88]), R() * 0.5);
+    stroke({ path: line(x + 6 + R() * 18, y, 0.5 + R.gauss() * 0.4, 18 + R() * 40, R.gauss() * 4), w: 5 + R() * 9, col: c, load: 0.7, press: 0.7, reach: 3, end: 'flick', shape: 'filbert', relief: 0.9, pickup: 0.3, dry: 0.05,
+             mask: (idx) => RID[idx] < 0 ? 1 : 0 });
+  }
+}
+
+// ======================================================================
+function paintAll() {
+  makeLinen(11, 3.2);
+  ground(hex('#c69a72'), 3, 0.22);
+  for (let i = 0; i < N; i++) if (RID[i] >= 0) CAT[i] = 3;
+  LOG('ground');
+  layIn(); LOG('lay-in');
+  dryCanvas(0.6);
+  paintSky(); LOG('sky');
+  paintFar(); LOG('far');
+  paintTerrain(); LOG('terrain');
+  // the village and its trees, from the back to the front
+  const list = [...FACES.values()].sort((a, b) => b.z - a.z);
+  for (const f of list) { if (f.id >= 10000) paintFace(f); else paintTree(f); }
+  LOG('village');
+  paintSea(); LOG('sea');
+  paintRock(); LOG('rock');
+  dryCanvas(0);
+  paintBoats();
+  paintOpenings();
+  paintFlowers();
+  paintLights(); LOG('lights');
+}
+
+// ======================================================================
+(function () {
+  paintAll();
+  const ctx = document.getElementById('picture').getContext('2d');
+  renderToCanvas(ctx, {});
+  window.atelierDone = true;
+})();
+
+</script></body></html>
