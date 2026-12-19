@@ -11,23 +11,22 @@ hand it on.
   earlier attempts, and notes on its reading shelf.
 - `paint/hands/`: reading copied from atelier's `hands/` (MIT licence, "Atelier (anotherpanacea)").
   It is reading only, never imported or ported.
-- `paint/index.html`: the current picture (v4), one self-contained page with its own seeded RNG. It
-  is the source of truth. `engine.js`, `motif.js`, `paint.js`, `paint2.js` and `main.js` are the
-  painter's working parts. `build.py.txt` is how it inlined them. The parts may not match
-  `index.html` exactly, so check before you rebuild from them.
-- `paint/picture-v4.jpg`: a preview of v4. The full picture is the PNG that the page renders.
+- `paint/index.html` is the complete source for v5. The separate JavaScript files and
+  `build.py.txt` belong to an earlier version. Rebuilding from them would overwrite v5.
+- [Full-size PNG](paint/picture-v5.png) and [JPG preview](paint/picture-v5.jpg).
+- `paint/picture-v4.jpg` is the previous version.
 - `history/`: the earlier attempts v1 to v3 and v4's brush test page.
 
 ## Render and check
 
-From an atelier checkout at the commit above, with Node, Playwright and Chromium available:
+From this checkout, with Node, Playwright and Chromium available:
 
 ```bash
-PYTHONPATH=/path/to/atelier python -m atelier.method.canvas render /abs/path/paint/index.html --out /abs/path/paint/picture.png
+PYTHONPATH=/path/to/atelier python -m atelier.method.canvas render /abs/path/paint/index.html --out /abs/path/paint/picture-v5.png
 ```
 
 ```bash
-PYTHONPATH=/path/to/atelier python -m atelier.method.canvas check /abs/path/paint/index.html --output /abs/path/paint/picture.png
+PYTHONPATH=/path/to/atelier python -m atelier.method.canvas check /abs/path/paint/index.html --output /abs/path/paint/picture-v5.png
 ```
 
 The `check` command scans for network, image, font and library loads, then requires a fresh render
@@ -36,20 +35,22 @@ flag; if so, rerun and compare the pixels by hand.
 
 ## Where it stands
 
-v4's brush engine is good. Single strokes on the test page read as loaded oil: tapered entry,
-bristle lanes, paint running out into dry-brush, knife and dab shapes. The picture doesn't use it
-well:
+v5 puts the village across a sheltered strip of water. The boat sits just clear of the
+headland, with a gap of open blue between its mast and the land. At thumbnail size the eye
+can move from the near ledge to the hull and back to the brightest wall above the quay.
 
-- At picture scale the strokes are small and densely layered. Ridges and dry-brush break-up get
-  buried, and most surfaces read as smooth gouache.
-- The town was built as a ray-cast 3D box model and painted wall by wall. It reads as cream boxes
-  scrubbed vertically, with dark dots for windows and no dazzle. That is the "3D model under a paint
-  filter" lesson in the packet again.
-- The sea fills about 55% of the frame as a uniform field of blue blobs. The middle distance is
-  empty and the composition is weak.
-- The foreground rock reads as cork tiles. The turquoise shallows are a smear. The mole reads as a
-  brown plank.
-- The sky is the one passage that works.
+The village is drawn by hand in the picture plane. Long strokes of blue-violet join the
+shadows across several buildings. The shutters, roof edges and harbour arches set the scale.
+The sky keeps v4’s crossed strokes and warm haze.
+
+The loaded brush now leaves thicker ropes of paint under clumps of bristles. The knife
+pushes a bead to one side. Low light from the upper right catches those ridges and they
+cast short shadows. Look at the limestone, the hull and the plaster around the green door
+at full resolution.
+
+The distant hills still carry rather heavy paint for their distance. Some roof lines and
+window pairs repeat too regularly, and the long stroke of glare to the right of the boat
+has a square end that draws attention to itself.
 
 Owner notes from earlier rounds that still hold:
 
