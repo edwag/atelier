@@ -513,7 +513,7 @@ function renderToCanvas(ctx, opts) {
 }
 const PR = makeRng(4321);
 
-// Salt light, v6. All distances below are in the picture plane.
+// Salt light, v7. All distances below are in the picture plane.
 const colour = h => lin(hex('#' + h));
 const F = 2800, CY = 734;
 function skyCol(X, Y) {
@@ -598,10 +598,21 @@ function stain(h, ...p) {
     }
   }
 }
+// A thin load of colour lets the earlier stroke show through and leaves
+// less relief. Keep the same brush paths for the thick and thin passages.
+function thin(pigment, strength) {
+  return { pigment, strength };
+}
+function paintLayer(h) {
+  const { pigment = h, strength = 1 } = h;
+  const [a,b] = pigment.split('/');
+  return { col:colour(a), col2:b && colour(b), opacity:strength };
+}
+
 // The path is written in the order of the pull. Two pigments on the
 // same brush make streaks of unmixed colour in a long turn.
 function pull(kind,pigments,w,...points){
-  const [a,b]=pigments.split('/'), path=[];
+  const layer=paintLayer(pigments), path=[];
   let len=0;
   for(let i=0;i<points.length;i+=2){
     path.push([points[i]+boatOffset,points[i+1]]);
@@ -609,33 +620,42 @@ function pull(kind,pigments,w,...points){
   }
   const drag=kind==='dry', flick=kind==='turn', blade=kind==='knife';
   const roll = blade && len>65 && w>=7 && points[1]<790;
-  stroke({path,w,col:colour(a),col2:b && colour(b),mix2:.28,
+  stroke({path,w,...layer,mix2:.28,
     shape:blade?'knife':flick?'filbert':'flat',
     end:flick?'flick':drag?'lift':'stop',tail:flick?.66:.24,
     widths:t=>roll ? .18+.85*Math.sin(Math.PI*Math.pow(t,.77)) : flick?.65+.54*Math.sin(4*t):blade?1.07-.17*t:1,
     pr:pres(),press:drag?.79:.98,load:drag?.84:blade?1.37:1.18,
     reach:Math.max(2,len/w*(drag?.89:blade?3:1.37)),
-    body:(drag?.58:blade?1.18:1.04)*(.62+.65*Math.sqrt(lum(colour(a)))),
-    relief:blade?1.08:drag?.65:.92, wobble:blade?0:.032,
+    body:layer.opacity*(drag?.58:blade?1.18:1.04)*(.62+.65*Math.sqrt(lum(layer.col))),
+    relief:layer.opacity*(blade?1.08:drag?.65:.92), wobble:blade?0:.032,
     pickup:blade?.025:.16, vjit:.052, dry:drag?.12:blade?-.08:.01});
 }
 const brush=pull.bind(null,'brush'), knife=pull.bind(null,'knife');
 const turn=pull.bind(null,'turn'), drag=pull.bind(null,'dry');
 
 function distance(){
-  stain('abaac0',1060,740,1310,553,1490,544,1590,576,1696,560,1800,603,1835,599,1930,653,2010,665,2110,698,2170,712,2240,692,2300,693,2400,654,2400,755);
-  turn('9ba6c3/bab7c6',80,1450,578,1630,598,1820,635,2060,688);
-  drag('cac3c5',46,1665,579,1800,619,1990,666);
-  brush('929fc2/b1afc6',45,2360,707,2180,724,1875,717);
-  stain('788eb3',1240,734,1480,606,1570,641,1650,637,1730,666,1750,659,1800,681,1840,686,1940,734);
-  drag('6889ae/899aba',54,1560,663,1730,686,1950,737);
-  turn('a7b1c1',24,2030,730,2220,708,2450,681);
+  stain('b0b0c4',1060,740,1310,553,1490,544,1584,571,1655,577,1692,568,1710,570,1775,596,1810,600,1850,620,1885,624,1922,640,2007,668,2084,701,2170,716,2240,700,2311,694,2400,665,2400,755);
+  turn(thin('9da9c4/b3afc0',0.5),80,1450,578,1630,598,1820,635,2060,688);
+  drag(thin('bdbac5/b4b1c4',.065),46,1665,579,1800,619,1990,666);
+  brush(thin('b4b9c9/c4c1c6',.31),45,2360,707,2180,724,1875,717);
+  stain('879dbb',1240,734,1480,606,1570,641,1650,637,1730,666,1750,659,1800,681,1840,686,1940,734);
+  drag(thin('778eb4/97a5bf',0.45),54,1560,663,1730,686,1950,737);
+  turn(thin('c4c9cc',0.59),24,2030,730,2220,708,2450,681);
+}
+
+function windLoad(x,y){
+  if (y<940 && x<1510) return 1;
+  if (y<1010) return x>1800 ? .43 : .68;
+  if (x<600) return 1;
+  if (y<1225) return x>1500 ? .23 : .32;
+  if (y<1350) return .29;
+  return x>1800 ? .69 : .52;
 }
 
 function sea(){
   stain('28679e',0,730,2400,734,2400,1600,0,1600);
   brush('578bb0/7ca6bb',21,2460,744,1860,743,1470,740);
-  drag('afc6c9',9,1910,735,2260,736);
+  drag(thin('93b5c9',.22),9,1910,735,2260,736);
   brush('3875ac/548db4',58,1560,779,2120,777,2480,762);
   // Offshore wind. Wider intervals and stronger blue as the chop comes closer.
   for(let j=0;j<5;j++){
@@ -643,13 +663,13 @@ function sea(){
     while(x<2500){
       const n=PR.range(140,455), w=PR.range(9,26)+6*j;
       const c=PR.pick(['23599f','588fba','417bb6','295daa','204d90','68a2bd']);
-      turn(c,w,x,y+PR.range(-12,9),x+n*.52,y+PR.range(-14,8),x+n*1.35,y-6);
+      turn(thin(c,j===0 ? .62 : .33),w,x,y+PR.range(-12,9),x+n*.52,y+PR.range(-14,8),x+n*1.35,y-6);
       x+=n*.82;
     }
   }
   brush('174d99/163e88',114,2510,1060,2050,1033,1630,1050,660,1050);
-  brush('155aab/277bc1',143,450,1140,1340,1119,1900,1154,2520,1101);
-  brush('183e8d/123280',175,2490,1245,1950,1211,1110,1260,400,1280);
+  brush('1357a4/206ab3',143,450,1140,1340,1119,1900,1154,2520,1101);
+  brush('164b97/153d88',175,2490,1245,1950,1211,1110,1260,400,1280);
   brush('1558a6/0886b8',212,560,1400,1280,1348,2520,1380);
   brush('123784/0d639f',240,2520,1533,1650,1510,740,1620);
   // The village shadow, and the tongues of warm reflection in it.
@@ -662,7 +682,8 @@ function sea(){
       drag(c+'/64979f',PR.range(10,27),xx,yy,xx+l*.57,yy+PR.range(-6,5),xx+l*PR.range(.75,1.54),yy-5);
     }
   }
-  // Broken parallel trains. One pulls against the other.
+  // A lull extends from the orange buoy past the stern. The wind
+  // returns in the foreground and against the opposite shore.
   for(const [x,y,l,w,c] of [
     [-25,994,513,48,'174674'],[310,969,594,20,'338ca0'],[648,941,375,33,'14396d'],
     [1170,904,499,24,'367da9'],[1820,875,562,17,'86b8c6'],[2120,943,426,33,'184899'],
@@ -677,11 +698,12 @@ function sea(){
     [1950,1470,708,71,'2889bf'],[1230,1587,750,106,'102e73']
   ]){
     const b=PR.range(-.56,.64)*w;
-    turn(c,w,x,y,x+l*.33,y+b,x+l*.65,y-.25*w,x+l,y+b*.55);
-    if(PR()<.55)drag(c,w*.4,x+l*.29,y-w*.7,x+l*.6,y-w*.65,x+l,y-w*.9);
+    const wave=thin(c,windLoad(x,y));
+    turn(wave,w,x,y,x+l*.33,y+b,x+l*.65,y-.25*w,x+l,y+b*.55);
+    if(PR()<.55)drag(wave,w*.4,x+l*.29,y-w*.7,x+l*.6,y-w*.65,x+l,y-w*.9);
   }
-  drag('82c5d4/2e95c7',41,2370,1233,2160,1218,1900,1247);
-  turn('5ca6c8/1873b6',61,1440,1390,1642,1384,1920,1438,2170,1427);
+  drag(thin('4087bd/2269ac',0.32),41,2370,1233,2160,1218,1900,1247);
+  turn(thin('3089bb/176cb2',0.64),61,1440,1390,1642,1384,1920,1438,2170,1427);
   brush('0a2f72/13408d',88,2430,1570,2230,1541,2020,1570);
   drag('358aca',57,2140,1595,1880,1558,1650,1560);
   // Reefs, seen through the water between here and the moorings
@@ -703,12 +725,12 @@ function sea(){
   drag('7ddccd/42c6be',42,703,1280,862,1273,1130,1321);
   knife('98ded3',21,877,1370,1023,1358);
   turn('76cebc',48,1180,1600,1350,1567,1596,1598);
-  // Glare, in three skips
-  drag('f9eed1',14,2040,892,2265,887);
-  knife('fff3cf',19,2084,986,2203,974,2280,979);
-  brush('ffeecb/d5eeea',27,2170,1122,2247,1108,2290,1118);
-  drag('f0f5e1',21,2277,1122,2420,1115);
-  turn('fff7d9/b2dce5',33,1788,1280,1890,1261,1974,1267,2070,1252);
+  // One bright crest alongside the boat. Its neighbours carry mostly sky.
+  drag(thin('84adca',0.43),14,2040,892,2265,887);
+  knife(thin('fff3cf',0.92),19,2084,986,2203,974,2280,979);
+  brush(thin('4588bf/6096c6',.26),27,2170,1122,2247,1108,2290,1118);
+  drag(thin('5b8fbe',.22),21,2277,1122,2420,1115);
+  turn(thin('75aeca/498ebe',.44),33,1788,1280,1890,1261,1974,1267,2070,1252);
 }
 
 function crown(x,y,r){
@@ -741,11 +763,23 @@ function hillside(){
 }
 
 // The dark recess and, sometimes, an opened shutter or a flash of sill.
+// Recesses on the back streets pick up sky and bounce from the
+// opposite walls. The shadowed ones lose part of their silhouette.
+const recess = new Map([
+  [630,'555665'], [672,'8f7763'], [413,'454862'],
+  [931,'634956'], [981,'927160'], [1100,'655467'],
+  [450,'615051'], [574,'53564c'], [631,'826150'],
+  [837,'76677b'], [1091,'75535b'], [1263,'4c4756'], [1306,'897477'],
+  [553,'603f4c'], [681,'565575'], [728,'696788'], [313,'727598'],
+  [1178,'705358'], [1245,'423542'], [1088,'504d71'], [1387,'625264']
+]);
 function opening(x,y,w,h,hue,light){
   const a=x-.52*w,b=x+.48*w;
-  stain('24223a',a,y+1,b,y,b+1,y+h,a,y+h-1);
+  const shade=recess.get(x);
+  const sill=y+h-(shade ? w*.21 : 0);
+  stain(shade || '24223a',a,y+1,b,y,b+1,sill,a,sill-1);
   if(hue)stain(hue,b-1,y+2,b+w*.53,y,b+w*.55,y+h,b,y+h-1);
-  brush('22203a/142942',w,x,y,x+PR.range(-2,2),y+h);
+  brush(shade ? thin(shade+'/383752',.51) : '22203a/142942',w,x,y,x+PR.range(-2,2),y+h);
   if(hue)knife(hue,w*.69,x+w*.62,y+1,x+w*.65,y+h*.96);
   if(light)knife(light,3,x-w*.63,y+h,x+w*1.05,y+h-1);
 }
@@ -1028,8 +1062,9 @@ function scuff(h,w,...coords){
   const path=[];
   for(let j=0;j<coords.length;j+=2)path.push(coords.slice(j,j+2));
   const len=path.slice(1).reduce((l,p,i)=>l+Math.hypot(p[0]-path[i][0],p[1]-path[i][1]),0);
-  stroke({col:colour(h),path,w,shape:'flat',pr:[.75,1.1,.76],press:.85,
-    body:.45,relief:.68,dry:.16,load:.79,reach:len/w*1.85, pickup:.15});
+  const layer=paintLayer(h);
+  stroke({...layer,path,w,shape:'flat',pr:[.75,1.1,.76],press:.85,
+    body:.45*layer.opacity,relief:.68*layer.opacity,dry:.16,load:.79,reach:len/w*1.85, pickup:.15});
 }
 function returningLight(){
   // Silver olives and the dark under the fig
@@ -1107,11 +1142,11 @@ function returningLight(){
 }
 
 function wind(){
-  scuff('b0b1c6',48,1780,626,1900,664,2099,715);
-  drag('b0aec1',23,2113,711,2016,681,1831,652);
-  turn('a4a8c3',22,1884,684,2044,709,2240,717);
-  drag('828fb1',23,1510,632,1674,658,1793,693);
-  turn('9aa7bf',19,1986,735,1854,708,1640,682);
+  scuff(thin('c1b6c1',0.22),48,1780,626,1900,664,2099,715);
+  drag(thin('b2b6c5',0.26),23,2113,711,2016,681,1831,652);
+  turn(thin('b8bec7',0.48),22,1884,684,2044,709,2240,717);
+  drag(thin('899ebd',0.41),23,1510,632,1674,658,1793,693);
+  turn(thin('a3b5c9',.31),19,1986,735,1854,708,1640,682);
   // Ripple away the long edges with narrow strokes
   for(const [x,y,w,l,h] of [
     [23,942,14,197,'2a6878'],[291,955,11,254,'1a476a'],[388,935,14,196,'dda87e'],
@@ -1129,8 +1164,9 @@ function wind(){
     [2072,1558,44,432,'2d7ab1'],[1216,1524,45,420,'1a6996']
   ]){
     const dy=PR.gauss()*.48*w;
-    scuff(h,w,x,y,x+l*.54,y+dy,x+l,y-.55*w);
-    if(PR()<.46) turn(h,w*.7,x+l*.57,y+dy,x+l,y-w*.55,x+l*1.26,y-w);
+    const air=windLoad(x,y);
+    scuff(thin(h,air),w,x,y,x+l*.54,y+dy,x+l,y-.55*w);
+    if(PR()<.46) turn(thin(h,air*.86),w*.7,x+l*.57,y+dy,x+l,y-w*.55,x+l*1.26,y-w);
   }
   // In the shadow of the hull
   turn('133471',19,1788,1121,1912,1110,2050,1087);
@@ -1224,12 +1260,12 @@ function lastTouches(){
   brush('fb5d22',17,1346,1118,1345,1136);
   drag('cc693b',8,1350,1145,1328,1145);
   scuff('528ebc',17,2157,977,2260,978,2331,965);
-  drag('fff6d9',15,2176,976,2309,968);
-  turn('87c6d8',19,2260,1124,2216,1129,2087,1138);
-  scuff('91c1d7',31,1871,1274,2051,1268);
-  drag('64adca',29,2411,1246,2249,1233,2052,1264);
-  drag('1d679f',45,1729,1392,1861,1417,2097,1439);
-  turn('0e407b',30,1551,1376,1719,1369,1999,1416);
+  drag(thin('fff6d9',0.98),15,2176,976,2309,968);
+  turn(thin('5793bf',0.39),19,2260,1124,2216,1129,2087,1138);
+  scuff(thin('6ba0c7',.34),31,1871,1274,2051,1268);
+  drag(thin('417fb5',0.46),29,2411,1246,2249,1233,2052,1264);
+  drag(thin('17569c',0.68),45,1729,1392,1861,1417,2097,1439);
+  turn(thin('174786',0.72),30,1551,1376,1719,1369,1999,1416);
   drag('086576',33,656,1277,792,1267,963,1273);
   turn('0b667c',29,994,1408,1109,1394,1270,1437);
   drag('69c8b9',29,1147,1505,1283,1520,1423,1568);
@@ -1239,20 +1275,20 @@ function lastTouches(){
 // side. Each profile is a series of widths along the pull, in tenths.
 const hand=makeRng(135);
 function sweep(paints,w,profile,...coords){
-  const path=[], [a,b]=paints.split('/');
+  const path=[], layer=paintLayer(paints);
   let L=0;
   for(let j=0;j<coords.length;j+=2){
     path.push(coords.slice(j,j+2));
     if(j) L+=Math.hypot(coords[j]-coords[j-2],coords[j+1]-coords[j-1]);
   }
   const reach=hand.range(1.05,1.86)*L/w;
-  stroke({path,w,col:colour(a),col2:b && colour(b),mix2:.26,
+  stroke({path,w,...layer,mix2:.26,
     widths(t){
       const k=t*(profile.length-1), i=Math.min(Math.floor(k),profile.length-2);
       return .1*lerp(+profile[i],+profile[i+1],sstep(0,1,k-i));
     },
     shape:'flat',start:'glide',end:'stop',load:hand.range(.97,1.36),
-    body:.94,press:.98,relief:.87,reach,dry:-.04,pickup:.13,
+    body:.94*layer.opacity,press:.98,relief:.87*layer.opacity,reach,dry:-.04,pickup:.13,
     pr:[.61,1.1,.97,.67],wobble:.03,edgeJag:.075});
 }
 
@@ -1424,8 +1460,9 @@ function waterline(){
     [1544,1549,67,362,'0d448d'],[1831,1570,52,312,'206bb0'],[2169,1552,64,331,'103985']
   ]){
     const dy=hand.range(-1,.7)*w, r=hand.range(.24,.61)*l;
-    sweep(h,w,hand.pick(['169381','283961','49931','148971']),x,y,x+r,y+dy,x+l*.77,y-.48*w,x+l,y+dy*.66);
-    if(w>19)drag(hand.pick(['448cc0','1f59a5','629fc4']),w*.47,x+r,y+dy-w*.5,x+l*.71,y-.8*w,x+l,y+dy*.66);
+    const air=windLoad(x,y);
+    sweep(thin(h,air),w,hand.pick(['169381','283961','49931','148971']),x,y,x+r,y+dy,x+l*.77,y-.48*w,x+l,y+dy*.66);
+    if(w>19)drag(thin(hand.pick(['448cc0','1f59a5','629fc4']),air*.68),w*.47,x+r,y+dy-w*.5,x+l*.71,y-.8*w,x+l,y+dy*.66);
   }
   sweep('2572ac',27,'1491',2059,995,2114,976,2183,965);
   sweep('508fbd',17,'7281',2313,974,2257,972,2234,983);
@@ -1435,7 +1472,7 @@ function waterline(){
   sweep('087381',69,'19521',622,1183,760,1219,929,1234);
   sweep('0d566d',43,'281961',780,1343,937,1328,1093,1379,1242,1361);
   sweep('64c6bd',34,'19452',880,1329,1017,1308,1165,1343);
-  sweep('0e4779',59,'348791',1334,1398,1511,1359,1622,1383,1818,1363);
+  sweep(thin('164680',0.72),59,'348791',1334,1398,1511,1359,1622,1383,1818,1363);
   sweep('198294',71,'17391',1127,1520,1308,1538,1484,1572,1623,1560);
   sweep('4fc4ba',32,'19152',923,1507,1006,1500,1157,1567,1330,1564);
 }
@@ -1765,7 +1802,84 @@ function noon(){
   drag('215b9b',19,1322,1157,1366,1124,1446,1097);
   sweep('818f96',4,'2971',1353,1123,1422,1106,1482,1090);
   sweep('2560a2',24,'2591',1999,910,2048,901,2113,907);
-  scuff('498aaa',12,2256,887,2117,889,2042,895);
+  scuff(thin('4788ad',0.38),12,2256,887,2117,889,2042,895);
+}
+
+// A few signs of life behind the shutters. The light catches the
+// outside edge of a swung shutter, leaving the reveal in shadow.
+function accents(){
+  sweep('bd9163',4,'593',623,343,622,363);
+  drag('d8b992',9,660,352,690,351);
+  sweep('b66f3e',4,'483',396,477,423,476);
+  sweep('ffdda0',6,'3791',385,475,400,474,426,474);
+  sweep('b7967d',4,'1871',442,464,456,464,468,461);
+  sweep('cf9363',5,'461',625,457,642,458);
+  sweep('493e50',5,'496',573,441,573,468);
+  sweep('b6916d',5,'781',926,420,948,421);
+  drag('e5c2a2',11,969,417,990,420);
+  sweep('857692',12,'1971',695,574,721,571,754,561);
+  drag('8a84a1',9,710,562,742,570);
+  sweep('645b7a',7,'481',308,471,323,469);
+  // A little fold of cloth over the middle balcony rail
+  sweep('4b4260',4,'8791',507,685,568,682,647,677);
+  sweep('617699',11,'796',564,682,562,699);
+  sweep('d8c6b6',13,'797',566,681,568,698);
+  sweep('f6dab3',4,'791',570,682,571,695);
+  sweep('516585',6,'281',1182,615,1183,635);
+  drag('cc9667',6,1256,641,1234,642);
+  sweep('edc492',5,'1691',1230,640,1248,639,1262,639);
+
+  // Glancing light in the upper lane, the blue of the reveal running
+  // into the wall. One shutter leans out across the opening.
+  sweep(thin('a49899',.65),10,'3192',295,466,307,462,327,456);
+  sweep('656581',8,'3972',663,547,674,550,692,548);
+  drag('9792a4',12,653,578,680,571,704,574);
+  sweep('706780',7,'591',685,557,688,575);
+  sweep(thin('ac9ba1',.63),11,'3921',820,479,836,473,852,475);
+  sweep('c5b296',6,'4891',834,496,857,490);
+  sweep('867869',8,'4961',675,335,687,351,688,359);
+  drag('cdb695',11,675,346,669,331);
+  sweep('57716b',9,'5972',623,344,621,360);
+  sweep('407070',9,'3891',561,446,559,462,562,470);
+  drag('b98b56',9,607,452,626,453,640,446);
+  sweep('f6db9e',5,'791',616,459,647,456);
+  sweep('655549',6,'891',982,401,985,416);
+  sweep('9e806c',11,'2781',967,420,994,419,1000,402);
+  drag('dbc8a1',7,964,423,999,421);
+  sweep('664547',9,'7972',545,535,546,557,547,569);
+  sweep('996754',8,'5781',560,535,564,555,566,571);
+  sweep('a46439',6,'1681',536,572,554,574,576,573);
+  sweep('fbd690',5,'592',535,571,573,570);
+  sweep('bf9781',12,'361',1287,550,1322,561);
+  drag('796581',9,1085,624,1077,658);
+  // Loose, narrow ripples just outside the boat's reflection.
+  // The water between the buoy and the bow stays almost still.
+  sweep(thin('103c83/164e97',.74),47,'153971',1346,1211,1512,1194,1679,1180,1798,1192,1939,1184);
+  sweep(thin('163c84',.81),32,'17931',1845,1192,1974,1181,2072,1156,2191,1163);
+  drag(thin('367bb7',.68),12,2105,1155,2042,1173,1938,1189);
+  sweep(thin('11488a',.78),16,'15821',1684,1176,1760,1174,1826,1179,1888,1168);
+  sweep('8eb9cd',7,'1971',1815,1159,1863,1152,1902,1155);
+  sweep(thin('498bb9',.57),22,'381971',1631,1281,1742,1280,1845,1267,1918,1274,2057,1257);
+  sweep(thin('195699',.88),25,'28631',1759,1299,1826,1292,1945,1291,2073,1267);
+  drag(thin('2775b1',.72),18,2021,1271,1922,1284,1761,1279);
+  sweep(thin('498abe',.49),17,'152871',2194,1114,2261,1122,2313,1112,2367,1118,2434,1105);
+  sweep(thin('165594',.74),30,'1782',2337,1137,2277,1132,2192,1146);
+  sweep(thin('90c4d6',.59),10,'15721',2093,989,2143,986,2178,990,2227,979);
+  drag('f7ebce',9,2223,971,2265,964,2303,965);
+  sweep(thin('236196',.72),27,'18591',803,1108,734,1096,618,1111,536,1103);
+  drag(thin('2685aa',.55),33,430,1101,592,1117,794,1136);
+  // At the water's edge of the distant headland the thin air is
+  // nearly the colour of the sea. Let it come and go over the ridge.
+  sweep(thin('d7cdc4/bebbc6',.27),22,'14381',1627,585,1715,598,1817,628,1891,641);
+  sweep(thin('a2a9c2',.47),27,'153921',1550,588,1630,598,1714,625,1868,657,2017,687);
+  sweep(thin('c4bfc6',.42),19,'19371',2139,710,2042,689,1946,680,1881,659);
+  sweep(thin('b4c3d2',.43),36,'1348731',1660,692,1790,711,1914,719,2050,716,2164,725);
+  sweep(thin('cccbd0',.45),20,'127941',2408,711,2316,713,2160,724,1959,724);
+  sweep(thin('b5b9c7',.35),23,'136841',1778,654,1938,678,2042,685,2126,706);
+  sweep(thin('adbcc9',.38),18,'18631',1598,702,1672,716,1804,723,1975,724);
+  sweep(thin('b0c2ce',.44),10,'135941',1841,735,2006,732,2074,736,2218,733);
+  sweep(thin('a9bdcd',.45),17,'127531',2005,715,1932,718,1877,727,1743,728);
+  sweep(thin('cacfd3',.48),8,'13731',1922,730,2050,733,2118,731,2220,734);
 }
 
 makeLinen(11,3.2);
@@ -1793,6 +1907,7 @@ ledge();
 fracture();
 street();
 noon();
+accents();
 renderToCanvas(document.getElementById('picture').getContext('2d'),{az:58, el:25, relief:1.56, gloss:.13});
 window.atelierDone = true;
 </script></body></html>
